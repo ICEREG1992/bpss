@@ -13,6 +13,7 @@ from PyQt5.QtCore import Qt, QThread, QEvent, QItemSelectionModel
 from PyQt5.QtGui import QBrush, QColor, QIcon, QPixmap, QKeySequence
 
 from dialogs.Disambiguate import DisambiguateDialog
+from dialogs.Disambiguate_All import DisambiguateAllDialog
 from dialogs.Settings import SettingsDialog
 from dialogs.About import AboutDialog
 
@@ -1384,7 +1385,16 @@ class SoundtrackViewer(QMainWindow):
         self.undisambiguate_btn.hide()
     
     def disambiguate_all(self):
-        print("Disambiguating all")
+        print("Disambiguating all cells")
+        dialog = DisambiguateAllDialog(
+            self.get_ptrs_hash(),
+            self.synced_cells,
+            self.table,
+            self.defaults,
+            parent=self
+        )
+        if dialog.exec_():
+            self.fill_table()
     
     def get_item_or_cellwidget(self, row, col):
         item = self.table.item(row, col)
