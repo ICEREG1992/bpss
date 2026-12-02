@@ -4,7 +4,7 @@ import os
 from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
     QLineEdit, QFormLayout, QFrame, QWidget, QMessageBox, QCheckBox,
-    QStackedWidget, QTableWidgetItem
+    QStackedWidget, QTableWidgetItem, QInputDialog
 )
 from PyQt5.QtCore import Qt, QThread
 from PyQt5.QtGui import QIcon
@@ -17,28 +17,10 @@ from widgets.Progress import ProgressWidget
 STATE_DIR = "temp"
 SETTINGS_FILE = "settings.json"
 
-PAGE_INFO = 0      # instructions + "tick to include locked cells" + Run
-PAGE_RUNNING = 1   # waiting on the game: "The game crashed" / Next
-PAGE_ENTRY = 2     # enter the values seen in-game, then Finish
-
 COL_NAMES = {1: "title", 2: "album", 3: "artist", 4: "stream"}
 
 
-def state_file_path(ptrs_hash):
-    return os.path.join(STATE_DIR, f"{ptrs_hash}_disambiguate.json")
-
-
 class DisambiguateAllDialog(QDialog):
-    """
-    Flow:
-      Info page    -> Run
-      Running page -> "The game crashed" (repeat as needed) -> Next
-      Entry page   -> Finish (or Back / Undo)
-
-    If the dialog is closed after Run, the state persists and reopening it
-    resumes on the running page. If anything was changed on disk, closing the
-    dialog returns Accepted so the caller knows to refresh the table.
-    """
 
     def __init__(self, ptrs_hash, synced_cells, table, defaults, parent=None):
         super().__init__(parent)
@@ -47,7 +29,7 @@ class DisambiguateAllDialog(QDialog):
         self.table = table
         self.defaults = defaults
         self.ptrs_file = ptrs_hash + ".json"
-        self.state_file = state_file_path(ptrs_hash)
+        self.state_file = os.path.join(STATE_DIR, f"{ptrs_hash}_disambiguate.json")
         self.state = []
         self.entries = []   # (group_id, [state entries], QLineEdit)
         self.dirty = False
@@ -70,9 +52,9 @@ class DisambiguateAllDialog(QDialog):
 
         if self._is_in_progress() and self._load_state():
             self._refresh_running_page()
-            self._show_page(PAGE_RUNNING)
+            self._show_page(1)
         else:
-            self._show_page(PAGE_INFO)
+            self._show_page(0)
 
     # ------------------------------------------------------------------
     # Page builders
@@ -181,18 +163,19 @@ class DisambiguateAllDialog(QDialog):
     def _show_page(self, page):
         self.stack.setCurrentIndex(page)
 
-        self.undo_btn.setVisible(page in (PAGE_RUNNING, PAGE_ENTRY))
-        self.crashed_btn.setVisible(page == PAGE_RUNNING)
-        self.back_btn.setVisible(page == PAGE_ENTRY)
-        self.run_btn.setVisible(page == PAGE_INFO)
-        self.next_btn.setVisible(page == PAGE_RUNNING)
-        self.finish_btn.setVisible(page == PAGE_ENTRY)
+        self.undo_btn.setVisible(page in (1, 2))
+        # only relevant while locked cells are among the ones disambiguated
+        self.crashed_btn.setVisible(page == 1 and self._has_locked())
+        self.back_btn.setVisible(page == 2)
+        self.run_btn.setVisible(page == 0)
+        self.next_btn.setVisible(page == 1)
+        self.finish_btn.setVisible(page == 2)
 
         for btn in (self.run_btn, self.next_btn, self.finish_btn):
             btn.setDefault(False)
-        {PAGE_INFO: self.run_btn,
-         PAGE_RUNNING: self.next_btn,
-         PAGE_ENTRY: self.finish_btn}[page].setDefault(True)
+        {0: self.run_btn,
+         1: self.next_btn,
+         2: self.finish_btn}[page].setDefault(True)
 
     def _refresh_running_page(self):
         groups = self._groups()
@@ -202,14 +185,14 @@ class DisambiguateAllDialog(QDialog):
             "\t1. Launch Burnout Paradise.\n"
             "\t2. Go to Settings > Audio Settings > EA Trax > Customize.\n"
             "\t3. Preview every track and write down the order of the values.\n\n"
-            "If the game crashes, press \"The game crashed\", then try again. "
+            "If the game crashes, press \"The game crashed\" and pick the song that crashed, then try again. "
             "Continue until the game does not crash, then press Next."
         )
         text += f"\n\nCells disambiguated: {len(groups)}"
         if locked:
             text += f" ({len(locked)} locked)"
         self.running_label.setText(text)
-        self.crashed_btn.setEnabled(bool(locked))
+        self.crashed_btn.setVisible(self.stack.currentIndex() == 1 and bool(locked))
 
     def _populate_entry_page(self):
         # clear old rows
@@ -233,6 +216,9 @@ class DisambiguateAllDialog(QDialog):
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _has_locked(self):
+        return any(e.get("locked") for e in self.state)
 
     def _groups(self):
         """State entries bucketed by group id, in run order."""
@@ -574,7 +560,7 @@ class DisambiguateAllDialog(QDialog):
             self.dirty = True
             self._show_pointers_in_table(state)
             self._refresh_running_page()
-            self._show_page(PAGE_RUNNING)
+            self._show_page(1)
 
         def rollback():
             try:
@@ -591,42 +577,101 @@ class DisambiguateAllDialog(QDialog):
         )
 
     def do_crashed(self):
-        """Back out the most recently added locked cell, then let the user retest."""
-        groups = self._groups()
-        locked = [g for g, ents in groups.items() if ents[0].get("locked")]
-        if not locked:
-            self.crashed_btn.setEnabled(False)
+        """Ask which song crashed, switch that song's locked cells to a different pointer, then retest."""
+        locked_entries = [e for e in self.state if e.get("locked")]
+        if not locked_entries:
+            self.crashed_btn.setVisible(False)
             return
 
-        last = locked[-1]
+        # one choice per song that still has locked cells disambiguated
+        choices = {}
+        for e in locked_entries:
+            if e["key"] in choices.values():
+                continue
+            n = e["row"] + 1 if "row" in e else "?"
+            choices[f"{n}. {e.get('title', e['key'])}"] = e["key"]
+
+        label, ok = QInputDialog.getItem(
+            self, "The game crashed", "Which song crashed?",
+            list(choices.keys()), 0, False,
+        )
+        if not ok:
+            return
+        crashed_key = choices[label]
+
+        # The crash means these cells are pointing at the wrong pointer (e.g. the
+        # song's stream pointer instead of its text pointer). Give each one the
+        # next candidate it hasn't tried yet and retest.
+        crashed = [e for e in locked_entries if e["key"] == crashed_key]
+        out_of_options = []
         try:
             ptrs = self._load_ptrs()
-            for e in groups[last]:
+            taken = {e["assigned_pointer"] for e in self.state}
+            for e in crashed:
+                tried = e.setdefault("tried", [])
+                tried.append(e["assigned_pointer"])
+                taken.discard(e["assigned_pointer"])
+                nxt = next(
+                    (p for p in self._pointer_options(ptrs, e["key"], e["col_name"])
+                     if p not in taken and p not in tried),
+                    None,
+                )
+                if nxt is None:
+                    out_of_options.append(e)
+                    continue
+                e["assigned_pointer"] = nxt
+                taken.add(nxt)
+                ptrs[e["key"]].setdefault("overrides", {})[e["col_name"]] = nxt
+
+            # a cell with no untried pointers left can't be disambiguated: back it out
+            for e in out_of_options:
                 self._drop_override(ptrs, e["key"], e["col_name"])
-            new_state = [e for e in self.state if e["group"] != last]
+            new_state = [e for e in self.state if e not in out_of_options]
+
             self._write_ptrs(ptrs)
             self._write_state(new_state)
             soundtrack = self._write_test_soundtrack(new_state)
         except Exception as e:
-            QMessageBox.critical(self, "Error", f"Failed to revert locked cell:\n{e}")
+            QMessageBox.critical(self, "Error", f"Failed to switch pointers:\n{e}")
             return
 
-        self._restore_table_text([e for e in self.state if e["group"] == last])
+        # reflect the new pointer values in the table
+        self.table.blockSignals(True)
+        try:
+            for e in crashed:
+                if e in out_of_options or "row" not in e:
+                    continue
+                item = self.table.item(e["row"], e["col"])
+                if item is not None:
+                    item.setText("{{{" + str(e["assigned_pointer"]) + "}}}")
+                    item.setToolTip(str(e["assigned_pointer"]))
+        finally:
+            self.table.blockSignals(False)
+        self._restore_table_text(out_of_options)
+
         self.state = new_state
         self._refresh_running_page()
 
-        # re-apply without that cell so the game can be retested
+        if out_of_options:
+            names = ", ".join(sorted({f"{e.get('title', e['key'])} ({e['col_name']})" for e in out_of_options}))
+            QMessageBox.warning(
+                self, "Out of pointers",
+                "Every available pointer for these cells has been tried, so they were left "
+                f"un-disambiguated:\n{names}",
+            )
+
+        # re-apply with the new pointers so the game can be retested
         self._run_workers(
             [self._reset_factory(), self._write_factory(soundtrack)],
             "Applying", lambda: None,
         )
 
     def do_back(self):
-        self._show_page(PAGE_RUNNING)
+        self._show_page(1)
 
     def do_next(self):
         self._populate_entry_page()
-        self._show_page(PAGE_ENTRY)
+        self._show_page(2)
 
     def do_apply(self):
         """Match entered in-game values back to assigned pointers and write final overrides."""
