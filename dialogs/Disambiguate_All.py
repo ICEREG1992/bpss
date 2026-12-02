@@ -147,8 +147,8 @@ class DisambiguateAllDialog(QDialog):
         self.finish_btn = QPushButton("Finish")
         self.finish_btn.clicked.connect(self.do_apply)
 
-        self.cancel_btn = QPushButton("Cancel")
-        self.cancel_btn.clicked.connect(self.reject)
+        self.close_btn = QPushButton("Close")
+        self.close_btn.clicked.connect(self.reject)
 
         lay.addWidget(self.undo_btn)
         lay.addWidget(self.crashed_btn)
@@ -157,7 +157,7 @@ class DisambiguateAllDialog(QDialog):
         lay.addWidget(self.run_btn)
         lay.addWidget(self.next_btn)
         lay.addWidget(self.finish_btn)
-        lay.addWidget(self.cancel_btn)
+        lay.addWidget(self.close_btn)
         return bar
 
     def _show_page(self, page):
@@ -402,7 +402,7 @@ class DisambiguateAllDialog(QDialog):
 
     def _set_busy(self, busy):
         for btn in (self.undo_btn, self.crashed_btn, self.back_btn, self.run_btn,
-                    self.next_btn, self.finish_btn, self.cancel_btn):
+                    self.next_btn, self.finish_btn, self.close_btn):
             btn.setEnabled(not busy)
         self.stack.setEnabled(not busy)
 
@@ -738,7 +738,7 @@ class DisambiguateAllDialog(QDialog):
         self._run_workers([self._reset_factory()], "Restoring", self.accept)
 
     def reject(self):
-        # Cancel leaves the run in progress (state is saved, reopening resumes)
+        # Close leaves the run in progress (state is saved, reopening resumes)
         # and deliberately does NOT trigger a table refresh, so the pointer
         # values written into the table stay visible for inspection.
         super().reject()
