@@ -3,6 +3,7 @@ from PyQt5.QtWidgets import (
     QDialog, QVBoxLayout, QLabel, QComboBox, QDialogButtonBox, QApplication
 )
 from PyQt5.QtGui import QPixmap, QIcon
+from PyQt5.QtCore import Qt
 from Helpers import col_to_key, resource_path
 
 class DisambiguateDialog(QDialog):
@@ -11,6 +12,7 @@ class DisambiguateDialog(QDialog):
         self.setWindowTitle("Disambiguate Cell")
         self.setFixedSize(220, 100)
         self.setWindowIcon(QIcon(resource_path("media/bpss.png")))
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
 
         self.hash = hash
         self.key = key

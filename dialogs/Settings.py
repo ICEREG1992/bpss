@@ -8,6 +8,7 @@ from PyQt5.QtWidgets import (
     QFileDialog, QHBoxLayout, QVBoxLayout, QDialogButtonBox, QMessageBox
 )
 from PyQt5.QtGui import QIcon
+from PyQt5.QtCore import Qt
 from Helpers import resource_path, coerce_bool
 
 SETTINGS_FILE = "settings.json"
@@ -15,10 +16,13 @@ SETTINGS_FILE = "settings.json"
 class SettingsDialog(QDialog):
     def __init__(self, first=False):
         super().__init__()
+
         self.first = first
         window_title = "First Time Setup" if first else "Settings"
         self.setWindowTitle(window_title)
         self.setWindowIcon(QIcon(resource_path("media/bpss.png")))
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
+
         self.settings = self.load_settings()
         self.init_ui()
 
