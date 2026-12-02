@@ -12,6 +12,7 @@ class AboutDialog(QDialog):
         self.setWindowTitle("About")
         self.setFixedSize(320, 150)
         self.setWindowIcon(QIcon(resource_path("media/bpss.png")))
+        self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
 
         layout = QVBoxLayout()     
 
