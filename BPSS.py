@@ -829,10 +829,10 @@ class SoundtrackViewer(QMainWindow):
         clear_btn.setIcon(self.style().standardIcon(QStyle.SP_TrashIcon))
         clear_btn.clicked.connect(self.clear_song)
 
-        # insert_btn = QPushButton("Insert New Song")
-        # insert_btn.setStyleSheet("text-align: left;")
-        # insert_btn.setIcon(QIcon(QPixmap(resource_path("media/plus.png")).scaled(16, 16, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
-        # insert_btn.clicked.connect(self.insert_song)
+        insert_btn = QPushButton("Insert New Song")
+        insert_btn.setStyleSheet("text-align: left;")
+        insert_btn.setIcon(QIcon(QPixmap(resource_path("media/plus.png")).scaled(16, 16, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+        insert_btn.clicked.connect(self.insert_song)
 
         # Horizontal rule separator
         separator = QFrame()
@@ -855,7 +855,7 @@ class SoundtrackViewer(QMainWindow):
         # Add to layout
         actions_layout.addWidget(move_up_btn)
         actions_layout.addWidget(move_down_btn)
-        # actions_layout.addWidget(insert_btn)
+        actions_layout.addWidget(insert_btn)
         actions_layout.addWidget(reset_btn)
         actions_layout.addWidget(clear_btn)
         actions_layout.addWidget(separator)
@@ -1279,7 +1279,17 @@ class SoundtrackViewer(QMainWindow):
         col = self.table.currentColumn()
         if row < 0 or col < 0 or self.table.rowCount() == 0:
             return  # nothing selected
-        next_row = (row+1) % self.table.rowCount() if down else (row-1) % self.table.rowCount()
+        
+        is_restricted = (
+            "BurnoutPR" in self.settings.get("game", "") 
+            and not self.settings.get("mod", False)
+        )
+        if is_restricted and row in (24, 25):
+            return
+
+        next_row = (row + 1) % self.table.rowCount() if down else (row - 1) % self.table.rowCount()
+        if is_restricted and next_row in (24, 25):
+            next_row = 26 if down else 23
 
         row_data = self.get_table_row(row, inner=True)
         below_data = self.get_table_row(next_row, inner=True)
@@ -1289,8 +1299,6 @@ class SoundtrackViewer(QMainWindow):
         self.set_table_row(next_row, row_data, inner=True)
 
         index = self.table.model().index(next_row, col)
-
-        # Clear existing selection and select this index
         
         self.table.setCurrentIndex(index)
         self.table.selectionModel().select(index, QItemSelectionModel.ClearAndSelect)
@@ -1298,6 +1306,25 @@ class SoundtrackViewer(QMainWindow):
 
     def insert_song(self):
         print("Insert blank song action triggered")
+        row = self.table.currentRow()
+        if row < 0:
+            return  # nothing selected
+        scroll = self.table.verticalScrollBar().value()
+        self.table.setUpdatesEnabled(False)
+        self.table.blockSignals(True)
+
+        row = self.table.currentRow()
+        col = self.table.currentColumn()
+        self.set_table_row(self.table.rowCount() - 1, BLANK_ROW, inner=True)
+        for i in range(self.table.rowCount() - 2, row, -1):
+            self.table.setCurrentCell(i, col)
+            self.move_song(down=True)
+        self.table.setCurrentCell(row + 1, col)
+
+        self.table.blockSignals(False)
+        self.table.setUpdatesEnabled(True)
+        self.table.verticalScrollBar().setValue(scroll)
+        
 
     def reset_song(self):
         print("Reset song action triggered")
