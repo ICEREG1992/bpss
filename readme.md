@@ -15,7 +15,7 @@ Make your desired soundtrack changes in the table, save it to a file, then press
 
 BPSS supports the same formats as sx, which includes .wav, .aiff, and .mp3 (mpga), and maybe others. **.ogg, .flac, and .mp3 (mp4a) are NOT supported.**
 
-Cells with matching background colors are **synced**, which means they use the same string variable. In the future, you will be able to disambiguate these synced boxes (at the risk of crashing).
+Cells with matching background colors are **synced**, which means they use the same string variable. To edit them separately, first **disambiguate** the cell by telling BPSS which instance of the string each cell is. You can disambiguate locked cells (not in the stream column) too, at the risk of crashing.
 
 ## How to build
 
