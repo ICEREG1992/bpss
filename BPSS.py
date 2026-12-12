@@ -205,6 +205,12 @@ class SoundtrackViewer(QMainWindow):
             return True
         return False
 
+    def closeEvent(self, event):
+        if self.confirm_discard_changes("closing"):
+            event.accept()
+        else:
+            event.ignore()
+
     def confirm_action(self, title, text, icon=QMessageBox.Question):
         msg = QMessageBox(self)
         msg.setWindowTitle(title)
@@ -1307,7 +1313,8 @@ class SoundtrackViewer(QMainWindow):
     def insert_song(self):
         print("Insert blank song action triggered")
         row = self.table.currentRow()
-        if row < 0:
+        col = self.table.currentColumn()
+        if row < 0 or col < 0:
             return  # nothing selected
         scroll = self.table.verticalScrollBar().value()
         self.table.setUpdatesEnabled(False)
@@ -1321,10 +1328,10 @@ class SoundtrackViewer(QMainWindow):
             self.move_song(down=True)
         self.table.setCurrentCell(row + 1, col)
 
+        self.changes = True
         self.table.blockSignals(False)
         self.table.setUpdatesEnabled(True)
         self.table.verticalScrollBar().setValue(scroll)
-        
 
     def reset_song(self):
         print("Reset song action triggered")
