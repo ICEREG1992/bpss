@@ -818,6 +818,12 @@ class SoundtrackViewer(QMainWindow):
         move_down_btn.clicked.connect(self.action_move_down.trigger)
         
         # File operations
+        reset_btn = QPushButton("Reset Song to Default")
+        reset_btn.setStyleSheet("text-align: left;")
+        reset_btn.setIcon(self.style().standardIcon(QStyle.SP_BrowserReload))
+        reset_btn.clicked.connect(self.reset_song)
+
+        # File operations
         clear_btn = QPushButton("Clear Song")
         clear_btn.setStyleSheet("text-align: left;")
         clear_btn.setIcon(self.style().standardIcon(QStyle.SP_TrashIcon))
@@ -850,6 +856,7 @@ class SoundtrackViewer(QMainWindow):
         actions_layout.addWidget(move_up_btn)
         actions_layout.addWidget(move_down_btn)
         # actions_layout.addWidget(insert_btn)
+        actions_layout.addWidget(reset_btn)
         actions_layout.addWidget(clear_btn)
         actions_layout.addWidget(separator)
         actions_layout.addWidget(self.disambiguate_btn)
@@ -1291,6 +1298,19 @@ class SoundtrackViewer(QMainWindow):
 
     def insert_song(self):
         print("Insert blank song action triggered")
+
+    def reset_song(self):
+        print("Reset song action triggered")
+        row = self.table.currentRow()
+        if row < 0:
+            return  # nothing selected
+        if not self.get_ptrs_hash():
+            return
+        filename = self.get_ptrs_hash() + ".json"
+        with open(filename, "r") as file:
+            ptrs = json.load(file)
+        key = list(ptrs)[row]
+        self.set_table_row(row, ptrs[key], inner=True)
         
     def clear_song(self):
         print("Delete song action triggered")
