@@ -20,7 +20,8 @@ KNOWN_BIN_POINTERS = {
     "05a4e2df642e04696f59f98813e8f547c85abe7ca5259efab5320af3b7ef499b": "reversion_ptrs.json",
 }
 
-TARGET_LUFS = -6
+TARGET_LUFS_CLASSICAL = -6
+TARGET_LUFS = -4.5
 
 def run_external(command, action):
     result = subprocess.run(command, creationflags=subprocess.CREATE_NO_WINDOW)
@@ -75,9 +76,13 @@ def mix_audio(src, dst, target_samplerate=None, target_lufs=None, max_gain_db=24
     if target_lufs is not None:
         loud = measure_loudness(src)
         if loud is not None:
-            gain = max(-max_gain_db, min(max_gain_db, target_lufs - loud["integrated"]))
-            filters.append(f"volume={gain:.2f}dB")
-            filters.append("alimiter=limit=0.97")
+            pre_gain = max(-max_gain_db, min(max_gain_db, -12 - loud["integrated"]))
+            drive = target_lufs + 12  # 7.5 dB for -4.5, 6 dB for -6
+            filters.append(f"volume={pre_gain:.2f}dB")
+            filters.append("acompressor=threshold=0.35:ratio=4:attack=5:release=80")
+            filters.append(f"volume={drive:.2f}dB")  # maximize after compressing
+            filters.append("asoftclip=type=tanh")
+            filters.append("alimiter=limit=0.97:attack=1:release=20:level=false")
 
     args = ["-y", "-i", src, "-vn"]
     if filters:
@@ -456,7 +461,7 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
 
         with ThreadPoolExecutor(max_workers=workers) as executor:
             future_to_song = {
-                executor.submit(convertSong, s[0], s[1], settings, data[s[2]]): s
+                executor.submit(convertSong, s[0], s[1], settings, s[2], data[s[2]]): s
                 for s in to_convert
             }
             converted = 0
@@ -572,7 +577,7 @@ def reset_files(settings, set_progress=None):
     if set_progress: set_progress(100, end_message)
 
 
-def convertSong(file, stream, settings, default=None):
+def convertSong(file, stream, settings, song, default=None):
     source_path = require_path_rules(os.path.abspath(file), "Source file")
     temp_path = os.path.abspath(os.path.join("temp", stream))
     sx_path = os.path.abspath(settings["audio"])
@@ -586,7 +591,7 @@ def convertSong(file, stream, settings, default=None):
     # figure out whether we should match this slot's stock sample rate / loudness
     default = default or {}
     target_samplerate = default.get("samplerate") if settings.get("match", True) else None
-    target_lufs = TARGET_LUFS if settings.get("normalize", True) else None
+    target_lufs = (TARGET_LUFS_CLASSICAL if song.startswith("$") else TARGET_LUFS) if settings.get("normalize", True) else None
     needs_prep = bool(target_samplerate) or target_lufs is not None
 
     # account for sx cache
@@ -618,6 +623,7 @@ def convertSong(file, stream, settings, default=None):
     finally:
         if os.path.exists(temp_pre):
             try:
+                print()
                 os.remove(temp_pre)
             except OSError:
                 pass
