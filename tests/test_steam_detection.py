@@ -94,10 +94,28 @@ class SteamDetectTests(unittest.TestCase):
                 regular_game = make_game(
                     home / ".local" / "share" / "Steam" / "steamapps" / "common" / "Burnout Paradise Remastered"
                 )
+                regular_config = home / ".local" / "share" / "Steam" / "config" / "config.vdf"
+                regular_config.parent.mkdir(parents=True)
+                regular_config.write_text("", encoding="utf-8")
+                os.utime(regular_config, (1000, 1000))
+                flatpak_config = (
+                    home
+                    / ".var"
+                    / "app"
+                    / "com.valvesoftware.Steam"
+                    / ".local"
+                    / "share"
+                    / "Steam"
+                    / "config"
+                    / "config.vdf"
+                )
+                flatpak_config.parent.mkdir(parents=True)
+                flatpak_config.write_text("", encoding="utf-8")
+                os.utime(flatpak_config, (2000, 2000))
                 found = SteamDetect.find_burnout_installations()
                 self.assertIn(flatpak_game.resolve(), found)
                 self.assertIn(regular_game.resolve(), found)
-                self.assertEqual(SteamDetect.find_burnout_installation(), found[0])
+                self.assertEqual(SteamDetect.find_burnout_installation(), flatpak_game.resolve())
 
     def test_no_game_returns_none(self):
         with tempfile.TemporaryDirectory() as tmp:

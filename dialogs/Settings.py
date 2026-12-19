@@ -283,6 +283,12 @@ class SettingsDialog(QDialog):
             detected_game = SteamDetect.find_burnout_installation()
             if detected_game:
                 self.game_input.setText(str(detected_game))
+        elif not Platform.is_windows() and hasattr(self, "setup_status_label"):
+            detected_game = SteamDetect.find_burnout_installation()
+            if detected_game and normalize_settings_path(self.game_input.text()) != str(detected_game.resolve()):
+                self.setup_status_label.setText(
+                    f"Detected another Steam installation at {detected_game}. Click Detect to use it."
+                )
         self.setLayout(layout)
 
         # Let the layout decide the height

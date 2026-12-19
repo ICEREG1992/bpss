@@ -116,6 +116,31 @@ def _looks_like_burnout(path: Path) -> bool:
         return False
 
 
+def _library_activity(library: Path) -> float:
+    newest = 0.0
+    candidates = [
+        library / "config" / "config.vdf",
+        library / "steamapps" / "libraryfolders.vdf",
+        library / "steamapps" / "appmanifest_1238080.acf",
+        library / "steam.pid",
+        library.parent / "steam.pid",
+    ]
+    userdata = library / "userdata"
+    if userdata.is_dir():
+        try:
+            candidates.extend(userdata.glob("*/config/localconfig.vdf"))
+        except OSError:
+            pass
+    for candidate in candidates:
+        try:
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if mtime > newest:
+            newest = mtime
+    return newest
+
+
 def find_burnout_installations(steam_roots=None) -> list[Path]:
     roots = default_steam_roots() if steam_roots is None else [Path(r).expanduser() for r in steam_roots]
     libraries = []
@@ -130,21 +155,22 @@ def find_burnout_installations(steam_roots=None) -> list[Path]:
                 seen_libraries.add(key)
                 libraries.append(library)
 
-    found = []
-    seen_games = set()
-
-    def add_candidate(candidate: Path):
-        if not _looks_like_burnout(candidate):
-            return
-        try:
-            key = os.path.realpath(str(candidate))
-        except OSError:
-            key = os.path.normpath(str(candidate))
-        if key not in seen_games:
-            seen_games.add(key)
-            found.append(candidate.resolve() if candidate.exists() else candidate)
-
+    found = {}
     for library in libraries:
+        score = _library_activity(library)
+
+        def add_candidate(candidate: Path):
+            if not _looks_like_burnout(candidate):
+                return
+            try:
+                key = os.path.realpath(str(candidate))
+            except OSError:
+                key = os.path.normpath(str(candidate))
+            resolved = candidate.resolve() if candidate.exists() else candidate
+            existing = found.get(key)
+            if existing is None or score > existing[1]:
+                found[key] = (resolved, score)
+
         steamapps = library / "steamapps"
         if not steamapps.is_dir():
             continue
@@ -171,7 +197,8 @@ def find_burnout_installations(steam_roots=None) -> list[Path]:
                 name_lower = entry.name.casefold()
                 if "burnout" in name_lower and "paradise" in name_lower:
                     add_candidate(entry)
-    return found
+    ordered = sorted(found.values(), key=lambda item: item[1], reverse=True)
+    return [path for path, _score in ordered]
 
 
 def find_burnout_installation(steam_roots=None) -> Path | None:
