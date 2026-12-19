@@ -1,6 +1,8 @@
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -80,6 +82,89 @@ class WineToolsTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("wine", result["missing"])
         self.assertFalse(result["sx"]["exists"])
+
+    def test_build_wine_env_sets_create_only_winearch(self):
+        with mock.patch.dict(os.environ, {"WINEARCH": "win32", "WINEDEBUG": "fixme"}, clear=False):
+            create_env = WineTools.build_wine_env("/tmp/p", create=True)
+            reuse_env = WineTools.build_wine_env("/tmp/p", create=False)
+        self.assertEqual(create_env["WINEPREFIX"], "/tmp/p")
+        self.assertEqual(create_env["WINEDEBUG"], "-all")
+        self.assertEqual(create_env["WINEDLLOVERRIDES"], "mscoree,mshtml=")
+        self.assertEqual(create_env["WINEARCH"], "win64")
+        self.assertNotIn("WINEARCH", reuse_env)
+
+    def test_ensure_wine_prefix_reuses_initialized_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            (prefix / "drive_c").mkdir(parents=True)
+            (prefix / "system.reg").write_text("reg", encoding="utf-8")
+            with mock.patch.object(WineTools, "_run_wineboot_command") as run:
+                self.assertEqual(WineTools.ensure_wine_prefix(prefix), prefix)
+                run.assert_not_called()
+
+    def test_ensure_wine_prefix_initializes_missing_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            calls = []
+
+            def fake_wineboot(wineboot, env, timeout=120):
+                calls.append((wineboot, env, timeout))
+                (prefix / "drive_c").mkdir(parents=True)
+                (prefix / "system.reg").write_text("reg", encoding="utf-8")
+                return "", ""
+
+            with mock.patch.object(WineTools, "_find_wineboot", return_value="/usr/bin/wineboot"), mock.patch.object(
+                WineTools, "_run_wineboot_command", side_effect=fake_wineboot
+            ):
+                result = WineTools.ensure_wine_prefix(prefix, timeout=30)
+            self.assertEqual(result, prefix)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0][0], "/usr/bin/wineboot")
+            self.assertEqual(calls[0][1]["WINEPREFIX"], str(prefix))
+            self.assertEqual(calls[0][1]["WINEARCH"], "win64")
+            self.assertEqual(calls[0][2], 30)
+
+    def test_ensure_wine_prefix_rejects_uninitialized_nonempty_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            prefix.mkdir()
+            (prefix / "junk").write_text("x", encoding="utf-8")
+            with mock.patch.object(WineTools, "_run_wineboot_command") as run:
+                with self.assertRaisesRegex(RuntimeError, "exists but is not initialized"):
+                    WineTools.ensure_wine_prefix(prefix)
+                run.assert_not_called()
+
+    def test_ensure_wine_prefix_serializes_concurrent_initialization(self):
+        import concurrent.futures
+
+        with tempfile.TemporaryDirectory() as tmp:
+            prefix = Path(tmp) / "prefix"
+            calls = []
+
+            def fake_wineboot(wineboot, env, timeout=120):
+                calls.append(1)
+                time.sleep(0.05)
+                (prefix / "drive_c").mkdir(parents=True)
+                (prefix / "system.reg").write_text("reg", encoding="utf-8")
+                return "", ""
+
+            with mock.patch.object(WineTools, "_find_wineboot", return_value="/usr/bin/wineboot"), mock.patch.object(
+                WineTools, "_run_wineboot_command", side_effect=fake_wineboot
+            ):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                    results = list(pool.map(lambda _: WineTools.ensure_wine_prefix(prefix), range(4)))
+            self.assertTrue(all(result == prefix for result in results))
+            self.assertEqual(len(calls), 1)
+
+    def test_run_wineboot_timeout_kills_child(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "hang.sh"
+            script.write_text("#!/usr/bin/env bash\nsleep 30\n", encoding="utf-8")
+            script.chmod(0o755)
+            start = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                WineTools._run_wineboot_command(str(script), {}, timeout=0.2)
+            self.assertLess(time.monotonic() - start, 5)
 
 
 if __name__ == "__main__":

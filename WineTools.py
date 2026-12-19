@@ -6,6 +6,8 @@ import os
 import shutil
 import struct
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import Platform
@@ -13,6 +15,7 @@ import Platform
 
 WINE_CANDIDATES = ("wine", "wine64")
 WINE_TOOLS = ("wineboot", "winepath", "wineserver")
+_PREFIX_LOCK = threading.Lock()
 
 
 def parse_pe_arch_bytes(data: bytes) -> str | None:
@@ -106,3 +109,140 @@ def inspect_wine_environment(sx_path=None) -> dict:
     if sx_path:
         result["sx"] = inspect_sx_architecture(sx_path)
     return result
+
+
+def prefix_initialized(prefix) -> bool:
+    prefix = Path(prefix)
+    return (prefix / "system.reg").is_file() and (prefix / "drive_c").is_dir()
+
+
+def build_wine_env(prefix, *, create: bool = False) -> dict:
+    env = os.environ.copy()
+    env["WINEPREFIX"] = str(prefix)
+    env["WINEDEBUG"] = "-all"
+    env["WINEDLLOVERRIDES"] = "mscoree,mshtml="
+    if create:
+        env["WINEARCH"] = "win64"
+    else:
+        env.pop("WINEARCH", None)
+    return env
+
+
+def _tail(text: str, limit: int = 1200) -> str:
+    text = (text or "").strip()
+    if len(text) <= limit:
+        return text
+    return "..." + text[-limit:]
+
+
+def _kill_process_group(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            import signal
+
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            try:
+                proc.wait(timeout=2)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+    except OSError:
+        pass
+
+
+def _run_wineboot_command(wineboot, env, timeout=120):
+    kwargs = dict(
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+    )
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen([wineboot, "-u"], **kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_group(proc)
+        try:
+            proc.communicate(timeout=1)
+        except Exception:
+            pass
+        raise RuntimeError(f"Wine prefix initialization timed out after {timeout} seconds.")
+    except Exception:
+        _kill_process_group(proc)
+        raise
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"wineboot failed with exit code {proc.returncode}: {_tail(stderr or stdout)}"
+        )
+    return stdout or "", stderr or ""
+
+
+def _find_wineboot() -> str | None:
+    return shutil.which("wineboot")
+
+
+def ensure_wine_prefix(prefix=None, *, wineboot=None, timeout=120) -> Path:
+    """Create and initialize a managed Wine prefix if needed.
+
+    Existing initialized prefixes are reused without setting WINEARCH.  A
+    non-empty uninitialized prefix is never deleted; an error asks the user to
+    move it aside for diagnosis instead.
+    """
+    prefix = Path(prefix) if prefix is not None else Platform.wine_prefix_dir()
+    if prefix_initialized(prefix):
+        return prefix
+
+    with _PREFIX_LOCK:
+        if prefix_initialized(prefix):
+            return prefix
+        if prefix.exists():
+            if not prefix.is_dir() or any(prefix.iterdir()):
+                raise RuntimeError(
+                    f"Wine prefix at {prefix} exists but is not initialized "
+                    "(missing system.reg/drive_c). Move or remove that directory and retry."
+                )
+        wineboot_cmd = wineboot or _find_wineboot()
+        if not wineboot_cmd:
+            raise RuntimeError(
+                "wineboot was not found. Install Wine (Debian/Ubuntu: sudo apt install wine wine64; "
+                "Arch: sudo pacman -S wine)."
+            )
+        prefix.parent.mkdir(parents=True, exist_ok=True)
+        env = build_wine_env(prefix, create=True)
+        try:
+            _run_wineboot_command(wineboot_cmd, env, timeout=timeout)
+        except Exception as exc:
+            Platform.append_log(
+                "wine_setup.log",
+                f"wineboot failed for {prefix} at {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}: {exc}\n",
+            )
+            raise
+        if not prefix_initialized(prefix):
+            raise RuntimeError(
+                f"wineboot completed but the Wine prefix at {prefix} was not initialized (missing system.reg/drive_c)."
+            )
+        return prefix
+
