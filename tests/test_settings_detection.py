@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import tempfile
@@ -78,6 +79,49 @@ class SettingsDetectionTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": tmp}, clear=False):
                 normalized = Settings.normalize_settings_path("~/games/../game/")
             self.assertEqual(normalized, os.path.normpath(os.path.join(tmp, "game")))
+
+    def test_format_dependency_summary_reports_failures_and_fixes(self):
+        payload = {
+            "ok": False,
+            "results": [
+                {"name": "Wine", "status": "FAIL", "detail": "not found", "required": True, "hint": "apt install wine"},
+                {"name": "winetricks", "status": "WARN", "detail": "optional missing", "required": False, "hint": "optional"},
+                {"name": "ffmpeg", "status": "PASS", "detail": "ok", "required": True, "hint": None},
+            ],
+        }
+        text = Settings.format_dependency_summary(payload)
+        self.assertIn("Required dependencies are missing", text)
+        self.assertIn("[FAIL] Wine: not found", text)
+        self.assertIn("Fix: apt install wine", text)
+        self.assertIn("[WARN] winetricks: optional missing", text)
+        ok_text = Settings.format_dependency_summary({"ok": True, "results": [{"name": "uv", "status": "PASS", "required": True}]})
+        self.assertEqual(ok_text, "All required dependencies passed.")
+
+    def test_run_dependency_check_parses_json_and_handles_missing_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "check_deps.py"
+            script.write_text("# checker\n", encoding="utf-8")
+            completed = mock.Mock(
+                returncode=1,
+                stdout=json.dumps({"ok": False, "results": [{"name": "Wine", "status": "FAIL"}]}),
+                stderr="",
+            )
+            with mock.patch.object(Settings.subprocess, "run", return_value=completed) as run:
+                result = Settings.run_dependency_check(script_path=script, timeout=5)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["returncode"], 1)
+            self.assertEqual(result["results"][0]["name"], "Wine")
+            self.assertEqual(run.call_args.args[0][0], sys.executable)
+            self.assertEqual(run.call_args.args[0][1:], [str(script), "--json"])
+
+            missing = Settings.run_dependency_check(script_path=Path(tmp) / "missing.py")
+            self.assertFalse(missing["ok"])
+            self.assertIn("not found", missing["error"])
+
+            with mock.patch.object(Settings.subprocess, "run", return_value=mock.Mock(returncode=2, stdout="not json", stderr="err")):
+                invalid = Settings.run_dependency_check(script_path=script)
+            self.assertFalse(invalid["ok"])
+            self.assertIn("invalid json", invalid["error"].lower())
 
 
 if __name__ == "__main__":

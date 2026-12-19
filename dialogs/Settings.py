@@ -3,16 +3,17 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
-from PyQt5.QtCore import QDir
+from PyQt5.QtCore import Qt, QObject, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
     QApplication, QDialog, QLabel, QLineEdit, QPushButton, QCheckBox,
     QFileDialog, QHBoxLayout, QVBoxLayout, QDialogButtonBox, QMessageBox
 )
 from PyQt5.QtGui import QIcon
-from PyQt5.QtCore import Qt
 from Helpers import resource_path, coerce_bool
 import Platform
+import SxSelfTest
 
 
 def _default_app_dir() -> Path:
@@ -100,6 +101,79 @@ def normalize_settings_path(value: str) -> str:
     return os.path.normpath(os.path.abspath(os.path.expanduser(text)))
 
 
+def run_dependency_check(script_path=None, timeout=120) -> dict:
+    script = (
+        Path(script_path)
+        if script_path is not None
+        else Path(__file__).resolve().parent.parent / "scripts" / "check_deps.py"
+    )
+    if not script.is_file():
+        return {"ok": False, "results": [], "error": f"Dependency checker not found: {script}"}
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(script), "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            **Platform.hidden_process_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "results": [], "error": str(exc)}
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        detail = (proc.stderr or proc.stdout or "").strip()[-500:]
+        return {
+            "ok": False,
+            "results": [],
+            "error": f"Dependency checker returned invalid JSON: {detail}",
+        }
+    if not isinstance(payload, dict):
+        return {"ok": False, "results": [], "error": "Dependency checker returned unexpected output."}
+    payload.setdefault("ok", proc.returncode == 0)
+    payload["returncode"] = proc.returncode
+    return payload
+
+
+def format_dependency_summary(payload: dict) -> str:
+    results = payload.get("results") or []
+    if payload.get("error") and not results:
+        return f"Dependency check could not run: {payload['error']}"
+    failed = [r for r in results if r.get("status") == "FAIL" and r.get("required", True)]
+    warnings = [r for r in results if r.get("status") in ("FAIL", "WARN") and not (r.get("status") == "FAIL" and r.get("required", True))]
+    if payload.get("ok") and not warnings:
+        return "All required dependencies passed."
+    lines = ["All required dependencies passed." if payload.get("ok") else "Required dependencies are missing or failed:"]
+    for result in failed + warnings:
+        marker = "FAIL" if result.get("status") == "FAIL" else "WARN"
+        lines.append(f"- [{marker}] {result.get('name', 'Unknown')}: {result.get('detail', '')}")
+        if result.get("hint"):
+            lines.append(f"  Fix: {result['hint']}")
+    return "\n".join(lines)
+
+
+class SetupCheckWorker(QObject):
+    finished = pyqtSignal(object)
+
+    def __init__(self, kind, audio_path=""):
+        super().__init__()
+        self.kind = kind
+        self.audio_path = audio_path
+
+    def run(self):
+        try:
+            if self.kind == "deps":
+                result = run_dependency_check()
+            else:
+                result = SxSelfTest.run_sx_self_test({"audio": self.audio_path})
+        except Exception as exc:
+            result = {"ok": False, "message": str(exc), "results": [], "error": str(exc)}
+        result["_kind"] = self.kind
+        self.finished.emit(result)
+
+
 class SettingsDialog(QDialog):
     def __init__(self, first=False):
         super().__init__()
@@ -160,6 +234,22 @@ class SettingsDialog(QDialog):
             button_layout.addStretch()
             button_layout.addWidget(self.clear_cache_button)
             layout.addLayout(button_layout)
+
+        if not Platform.is_windows():
+            setup_layout = QHBoxLayout()
+            self.check_deps_button = QPushButton("Check Dependencies")
+            self.test_sx_button = QPushButton("Test sx Conversion")
+            for button in (self.check_deps_button, self.test_sx_button):
+                button.setMinimumHeight(self.control_height)
+                setup_layout.addWidget(button)
+            self.check_deps_button.clicked.connect(self.start_dependency_check)
+            self.test_sx_button.clicked.connect(self.start_sx_self_test)
+            layout.addLayout(setup_layout)
+            self.setup_status_label = QLabel("")
+            self.setup_status_label.setWordWrap(True)
+            layout.addWidget(self.setup_status_label)
+            self._setup_thread = None
+            self._setup_worker = None
         layout.addStretch()
         # OK and Cancel buttons
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -181,6 +271,65 @@ class SettingsDialog(QDialog):
 
         # Let the layout decide the height
         self.setFixedSize(450, self.sizeHint().height())
+
+    def _set_setup_buttons_enabled(self, enabled):
+        if hasattr(self, "check_deps_button"):
+            self.check_deps_button.setEnabled(enabled)
+            self.test_sx_button.setEnabled(enabled)
+
+    def _start_setup_check(self, kind, audio_path=""):
+        if self._setup_thread is not None and self._setup_thread.isRunning():
+            return
+        self._set_setup_buttons_enabled(False)
+        self.setup_status_label.setText(
+            "Checking dependencies..." if kind == "deps" else "Testing sx conversion..."
+        )
+        self._setup_thread = QThread(self)
+        self._setup_worker = SetupCheckWorker(kind, audio_path)
+        self._setup_worker.moveToThread(self._setup_thread)
+        self._setup_thread.started.connect(self._setup_worker.run)
+        self._setup_worker.finished.connect(self._on_setup_finished)
+        self._setup_worker.finished.connect(self._setup_thread.quit)
+        self._setup_worker.finished.connect(self._setup_worker.deleteLater)
+        self._setup_thread.finished.connect(self._setup_thread.deleteLater)
+        self._setup_thread.start()
+
+    def start_dependency_check(self):
+        self._start_setup_check("deps")
+
+    def start_sx_self_test(self):
+        audio_path = normalize_settings_path(self.audio_input.text())
+        self._start_setup_check("sx", audio_path)
+
+    def _on_setup_finished(self, result):
+        self._set_setup_buttons_enabled(True)
+        kind = result.get("_kind")
+        if kind == "deps":
+            summary = format_dependency_summary(result)
+            self.setup_status_label.setText(
+                "All required dependencies are available." if result.get("ok") else "Dependency check found issues - see details."
+            )
+            if result.get("ok"):
+                QMessageBox.information(self, "Setup Check", summary)
+            else:
+                QMessageBox.warning(self, "Setup Check", summary)
+        else:
+            ok = bool(result.get("ok"))
+            message = result.get("message") or ("sx conversion self-test succeeded." if ok else "sx conversion self-test failed.")
+            self.setup_status_label.setText(
+                "sx conversion self-test passed." if ok else "sx conversion self-test failed - see details."
+            )
+            if ok:
+                QMessageBox.information(self, "sx Conversion Test", message)
+            else:
+                QMessageBox.warning(self, "sx Conversion Test", message)
+
+    def closeEvent(self, event):
+        if self._setup_thread is not None and self._setup_thread.isRunning():
+            self.setup_status_label.setText("A setup check is still running; please wait for it to finish.")
+            event.ignore()
+            return
+        super().closeEvent(event)
 
     def create_dir_selector(self, label_text, key, parent_layout):
         label = QLabel(label_text)
