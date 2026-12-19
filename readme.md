@@ -74,6 +74,8 @@ Wine details:
 
 Before pressing **Apply**, make sure Burnout Paradise is closed. Apply creates `.old` backups before replacing game files, and **Unapply**/**Reset** restore them. Test against a copied game directory first if you want extra safety.
 
+> NOTE: If EA launcher does not open, regenerating the compdata directory (by doing `rm -rf ~/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/1238080` or an equivalent command), and then verifying the integrity of files seems to force it to be reinstalled.
+
 ### Windows setup
 
 Point BPSS at your install folder, `sx.exe`, and `YAP.exe` as before. The Windows executable still bundles `ffmpeg.exe` next to `BPSS.py`.
