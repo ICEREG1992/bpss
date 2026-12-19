@@ -1,7 +1,11 @@
 import os
 import sys
 import re
+import errno
 import hashlib
+from pathlib import Path
+
+import Platform
 
 MAX_PATH_LENGTH = 240
 MAX_FILENAME_LENGTH = 120
@@ -10,8 +14,101 @@ SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9 _.\-()\\/:]+$")
 SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9 _.\-()]+$")
 
 def resource_path(path):
-    base_path = getattr(sys, '_MEIPASS', os.path.abspath("."))
+    base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base_path, path)
+
+
+class AmbiguousPathError(RuntimeError):
+    pass
+
+
+_WINDOWS_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+
+def resolve_soundtrack_source(raw):
+    """Resolve a soundtrack source path for the current platform.
+
+    Backslashes from Windows-created soundtrack files are normalized.  Relative
+    paths (such as zip source paths like ``soundtracks/<name>/<file>``) are
+    resolved against the BPSS data directory instead of the process cwd.
+    Windows absolute paths are rejected on non-Windows systems.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return Path("")
+    if not Platform.is_windows() and _WINDOWS_ABSOLUTE_RE.match(raw):
+        raise ValueError(
+            f"Source path \"{raw}\" uses Windows absolute-path syntax and cannot be opened on this system. "
+            "Update the row's source file to a local audio file."
+        )
+    normalized = raw.replace("\\", "/")
+    path = Path(normalized)
+    if path.is_absolute():
+        return path
+    if re.match(r"^[A-Za-z]:", normalized):
+        return path
+    return Platform.data_dir() / path
+
+
+def normalize_zip_member(name):
+    """Validate and normalize a zip member name against path traversal."""
+    normalized = (name or "").replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if not normalized or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise ValueError(f"Unsafe zip member path: {name!r}")
+    parts = normalized.split("/")
+    if any(part == ".." for part in parts):
+        raise ValueError(f"Unsafe zip member path (path traversal): {name!r}")
+    return normalized
+
+
+def resolve_case_insensitive(path, *, allow_missing_leaf=False):
+    """Resolve an existing path case-insensitively on case-sensitive systems.
+
+    Exact component matches win.  Otherwise a unique casefold match is used;
+    multiple matches raise AmbiguousPathError.  With allow_missing_leaf=True,
+    a missing final component is returned under its resolved existing parent.
+    """
+    path = Path(os.path.normpath(os.fspath(path)))
+    if Platform.is_windows():
+        return path
+    if path.exists():
+        return path
+    if not path.parts:
+        return path
+
+    if path.is_absolute():
+        current = Path(path.anchor)
+        parts = path.parts[1:]
+    else:
+        current = Path(".")
+        parts = path.parts
+
+    for index, part in enumerate(parts):
+        is_last = index == len(parts) - 1
+        candidate = current / part
+        if candidate.exists() or candidate.is_symlink():
+            current = candidate
+            continue
+        parent = current if str(current) else Path(".")
+        try:
+            entries = list(parent.iterdir())
+        except FileNotFoundError:
+            if allow_missing_leaf and is_last:
+                return candidate
+            raise FileNotFoundError(errno.ENOENT, f"Path not found: {candidate}", str(candidate)) from None
+        matches = [entry for entry in entries if entry.name.casefold() == part.casefold()]
+        if len(matches) == 1:
+            current = matches[0]
+            continue
+        if len(matches) > 1:
+            names = ", ".join(str(m) for m in matches)
+            raise AmbiguousPathError(f"Ambiguous case-insensitive path {candidate}: matches {names}")
+        if allow_missing_leaf and is_last:
+            return candidate
+        raise FileNotFoundError(errno.ENOENT, f"Path not found: {candidate}", str(candidate))
+    return current
 
 def validate_path_rules(path, label, extensions=None, enforce_filename_rules=False):
     cleaned = (path or "").strip()

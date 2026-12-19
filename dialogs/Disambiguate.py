@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import QPixmap, QIcon
 from PyQt5.QtCore import Qt
 from Helpers import col_to_key, resource_path
+import Platform
 
 class DisambiguateDialog(QDialog):
     def __init__(self, hash, key, col, parent=None):
@@ -37,20 +38,20 @@ class DisambiguateDialog(QDialog):
 
     def load_ptrs(self):
         try:
-            filename = self.hash + ".json"
-            with open(filename, "r") as file:
+            Platform.migrate_legacy_pointer(self.hash)
+            filename = Platform.pointer_cache_path(self.hash)
+            with open(filename, "r", encoding="utf-8") as file:
                 self.ptrs = json.load(file)
         except FileNotFoundError:
-            print(f"Error: {self.file} file not found.")
+            print(f"Error: {filename} file not found.")
         except json.JSONDecodeError:
-            print(f"Error: Invalid JSON format in {self.file}.")
+            print(f"Error: Invalid JSON format in {filename}.")
         except Exception as e:
             print(f"Error loading data: {e}")
 
     def write_ptrs(self):
-        filename = self.hash + ".json"
-        with open(filename, "w", encoding="utf-8") as file:
-            json.dump(self.ptrs, file, indent=2)
+        filename = Platform.pointer_cache_path(self.hash)
+        Platform.atomic_write_json(filename, self.ptrs, indent=2)
 
     def create_dropdown(self):
         dropdown = QComboBox()

@@ -21,9 +21,10 @@ from widgets.FileBrowseCell import FileBrowseCellWidget
 from widgets.Progress import ProgressWidget
 
 from Workers import ExportWorker, ResetWorker, WriteWorker, LoadWorker
-from Helpers import col_to_key, resource_path, validate_path_rules, coerce_bool
+from Helpers import col_to_key, resource_path, validate_path_rules, coerce_bool, resolve_soundtrack_source, normalize_zip_member
+import Platform
+import Processing
 
-SETTINGS_FILE = "settings.json"
 BLANK_ROW = {'strings': {'title': '', 'album': '', 'artist': '', 'stream': ''}, 'source': ''}
 
 class SoundtrackViewer(QMainWindow):
@@ -51,6 +52,10 @@ class SoundtrackViewer(QMainWindow):
         self.actions = None
         self.synced_cells = []  # List of lists of (row, column) tuples
         self.defaults_file = resource_path("defaults.json")
+        try:
+            Platform.migrate_legacy_state()
+        except OSError as e:
+            print("Could not migrate legacy BPSS state:", e)
 
         # establish ctrl+up and ctrl+down shortcuts
         self.create_song_actions()
@@ -111,8 +116,10 @@ class SoundtrackViewer(QMainWindow):
             self.reset_button.setToolTip("Reset current soundtrack to default")
     
     def load_settings(self):
-        if os.path.exists(SETTINGS_FILE):
-            with open(SETTINGS_FILE, "r") as f:
+        Platform.migrate_legacy_settings()
+        settings_file = Platform.settings_path()
+        if os.path.exists(settings_file):
+            with open(settings_file, "r", encoding="utf-8") as f:
                 settings = json.load(f)
                 settings["warn"] = coerce_bool(settings.get("warn", True), default=True)
                 settings["mod"] = coerce_bool(settings.get("mod", False), default=False)
@@ -123,8 +130,7 @@ class SoundtrackViewer(QMainWindow):
         return {}
     
     def write_settings(self):
-        with open(SETTINGS_FILE, "w") as f:
-            json.dump(self.settings, f, indent=4)
+        Platform.atomic_write_json(Platform.settings_path(), self.settings, indent=4)
 
     def get_last_dir(self):
         last_dir = self.settings.get("last_dir")
@@ -173,7 +179,11 @@ class SoundtrackViewer(QMainWindow):
     
     def get_ptrs_hash(self):
         if "game" in self.settings.keys():
-            return hashlib.sha256(self.settings["game"].encode()).hexdigest()[:8]
+            game = os.path.expanduser(self.settings["game"])
+            normalized = os.path.normpath(os.path.abspath(game))
+            if Platform.is_windows():
+                normalized = os.path.normcase(normalized)
+            return hashlib.sha256(normalized.encode()).hexdigest()[:8]
         else:
             return None
 
@@ -322,11 +332,20 @@ class SoundtrackViewer(QMainWindow):
 
     def load_data(self):
         # Check for JSON data
-        filename = str(self.get_ptrs_hash()) + ".json"
+        key = str(self.get_ptrs_hash())
+        Platform.migrate_legacy_pointer(key)
+        filename = Platform.pointer_cache_path(key)
+        if os.path.isfile(filename) and not Processing.pointer_cache_matches_game(self.settings, filename):
+            print("Pointer cache is out of date; regenerating pointers...")
+            for stale_file in (filename, Processing.pointer_meta_path(filename)):
+                try:
+                    os.remove(stale_file)
+                except OSError:
+                    pass
         if os.path.isfile(filename):
             self.fill_table()
         else:
-            self.start_pointer_scan(filename, self.fill_table)
+            self.start_pointer_scan(str(filename), self.fill_table)
 
     def start_pointer_scan(self, filename, on_finished):
         print(f"Generating new ptrs for {filename}")
@@ -364,8 +383,10 @@ class SoundtrackViewer(QMainWindow):
             self.settings = self.load_settings()
             if not self.get_ptrs_hash():
                 return
-            filename = self.get_ptrs_hash() + ".json"
-            with open(filename, "r") as file:
+            key = str(self.get_ptrs_hash())
+            Platform.migrate_legacy_pointer(key)
+            filename = Platform.pointer_cache_path(key)
+            with open(filename, "r", encoding="utf-8") as file:
                 ptrs = json.load(file)
 
             # nuke the current table
@@ -609,9 +630,9 @@ class SoundtrackViewer(QMainWindow):
                 self.handle_selection_changed()
         
         except FileNotFoundError:
-            QMessageBox.critical(self, "Critical Error", f"Fill Error: Pointers file \"{self.get_ptrs_hash()}.json\" not found. Try pressing Reset.")
+            QMessageBox.critical(self, "Critical Error", f"Fill Error: Pointers file \"{Platform.pointer_cache_path(str(self.get_ptrs_hash()))}\" not found. Try pressing Reset.")
         except json.JSONDecodeError:
-            QMessageBox.critical(self, "Critical Error", f"Fill Error: Invalid JSON in \"{self.get_ptrs_hash()}.json\". Try pressing Reset.")
+            QMessageBox.critical(self, "Critical Error", f"Fill Error: Invalid JSON in \"{Platform.pointer_cache_path(str(self.get_ptrs_hash()))}\". Try pressing Reset.")
         except Exception as e:
             QMessageBox.critical(self, "Critical Error", f"Fill Error: {e}")
     
@@ -630,7 +651,12 @@ class SoundtrackViewer(QMainWindow):
                     self.set_table_row(row_index, entry)
                     # Hack to handle zip source paths
                     if "zip" in entry.keys():
-                        self.table.cellWidget(row_index, 5).setText(entry.get("zip", ""))
+                        zip_ref = entry.get("zip", "")
+                        try:
+                            zip_ref = str(resolve_soundtrack_source(zip_ref))
+                        except ValueError:
+                            zip_ref = zip_ref.replace("\\", "/")
+                        self.table.cellWidget(row_index, 5).setText(zip_ref)
             
         except FileNotFoundError:
             QMessageBox.critical(self, "Critical Error", f"Load Error: Pointers file \"{self.file}\" not found.")
@@ -666,7 +692,10 @@ class SoundtrackViewer(QMainWindow):
             if export:
                 # convert source to relative path at "zip" if exporting
                 if source_path:
-                    row_data["zip"] = os.path.join("soundtracks", os.path.splitext(os.path.basename(output_path))[0], os.path.basename(source_path))
+                    row_data["zip"] = (
+                        f"soundtracks/{os.path.splitext(os.path.basename(output_path))[0]}/"
+                        f"{os.path.basename(source_path)}"
+                    )
             
             if save:
                 out[list(self.defaults.keys())[r]] = row_data
@@ -676,11 +705,11 @@ class SoundtrackViewer(QMainWindow):
                 json.dump(out, file, indent=2)
             return True
         except OSError as e:
-            reason = e.strerror if e.strerror else str(e)
+            detail, _ = Platform.describe_os_error(e, "Save")
             QMessageBox.critical(
                 self,
                 "Save Failed",
-                f"Could not save soundtrack changes.\n\nPath:\n{output_path}\n\nReason: {reason}",
+                f"Could not save soundtrack changes.\n\nPath:\n{output_path}\n\n{detail}",
             )
         except Exception as e:
             QMessageBox.critical(
@@ -904,19 +933,26 @@ class SoundtrackViewer(QMainWindow):
             self.progress = ProgressWidget("Opening...")
             self.progress.show()
             self.progress.set_progress(100, "Opening zip file...")
-            soundtracks_dir = "soundtracks"
+            soundtracks_dir = Platform.soundtracks_dir()
             zip_name = os.path.splitext(os.path.basename(file_path))[0]
-            final_dir = os.path.join(soundtracks_dir, zip_name)
+            final_dir = soundtracks_dir / zip_name
             temp_dir = None
             soundtrack_member = None
 
             try:
                 with zipfile.ZipFile(file_path, "r") as z:
-                    zip_entries = [
-                        name.replace("\\", "/").lstrip("./")
-                        for name in z.namelist()
-                        if not name.endswith("/")
-                    ]
+                    raw_members = [name for name in z.namelist() if not name.endswith("/")]
+                    zip_entries = []
+                    for member in raw_members:
+                        try:
+                            zip_entries.append(normalize_zip_member(member))
+                        except ValueError as exc:
+                            QMessageBox.critical(
+                                self,
+                                "Unsafe Zip Archive",
+                                f"Error: \"{os.path.basename(file_path)}\" contains an unsafe member.\n\n{exc}",
+                            )
+                            return
                     candidates = [
                         name for name in zip_entries
                         if "/" not in name and name.lower().endswith(".soundtrack")
@@ -929,15 +965,15 @@ class SoundtrackViewer(QMainWindow):
 
                     soundtrack_member = candidates[0]
 
-                    os.makedirs(soundtracks_dir, exist_ok=True)
-                    temp_dir = tempfile.mkdtemp(prefix=f".import_{zip_name}_", dir=soundtracks_dir)
+                    Platform.ensure_dir(soundtracks_dir)
+                    temp_dir = tempfile.mkdtemp(prefix=f".import_{zip_name}_", dir=str(soundtracks_dir))
                     z.extractall(temp_dir)
 
                 if os.path.isdir(final_dir):
                     shutil.rmtree(final_dir, ignore_errors=True)
 
                 os.replace(temp_dir, final_dir)
-                self.file = os.path.join(final_dir, soundtrack_member)
+                self.file = str(final_dir / soundtrack_member)
 
             except zipfile.BadZipFile:
                 if temp_dir and os.path.isdir(temp_dir):
@@ -1027,8 +1063,9 @@ class SoundtrackViewer(QMainWindow):
         self.save_last_dir(file_path)
 
         # save temp soundtrack file
-        os.makedirs("temp", exist_ok=True)
-        temp_soundtrack = os.path.join("temp", os.path.splitext(os.path.basename(file_path))[0] + ".soundtrack")
+        work_dir = Platform.work_dir()
+        Platform.ensure_dir(work_dir)
+        temp_soundtrack = str(work_dir / (os.path.splitext(os.path.basename(file_path))[0] + ".soundtrack"))
         print(temp_soundtrack)
         if not self.write_file(export=True, target_file=temp_soundtrack):
             return False
@@ -1067,17 +1104,10 @@ class SoundtrackViewer(QMainWindow):
     
     def handle_worker_exception(self, type, e):
         if isinstance(e, OSError):
-            path_hint = f"\nPath: {e.filename}" if e.filename else ""
-            msg = f"{type} Error: {e.strerror or str(e)}{path_hint}"
+            msg, show_path_tip = Platform.describe_os_error(e, type)
         else:
             msg = f"{type} Error: {e}"
-
-        show_path_tip = True
-        if isinstance(e, OSError):
-            error_text = (e.strerror or str(e) or "").lower()
-            winerror = getattr(e, "winerror", None)
-            if winerror in (32, 33) or "being used by another process" in error_text:
-                show_path_tip = False
+            show_path_tip = True
 
         if show_path_tip:
             msg += (
@@ -1122,9 +1152,16 @@ class SoundtrackViewer(QMainWindow):
             if source:
                 if not self.validate_file(source, r):
                     return
+
+        if not self.confirm_action(
+            "Apply Soundtrack",
+            "Please make sure Burnout Paradise is closed before applying changes.\n\nContinue?",
+        ):
+            return
         
         self.thread = QThread()
-        self.worker = WriteWorker(self.settings, self.file, str(self.get_ptrs_hash()) + ".json")
+        pointer_path = str(Platform.pointer_cache_path(str(self.get_ptrs_hash())))
+        self.worker = WriteWorker(self.settings, self.file, pointer_path)
         self.worker.moveToThread(self.thread)
 
         self.progress = ProgressWidget("Applying Soundtrack...")
@@ -1146,7 +1183,16 @@ class SoundtrackViewer(QMainWindow):
 
     def validate_file(self, source, r):
         title = self.get_item_or_cellwidget(r, 1).text()
-        source = self.validate_path(source, f"Source file for {title}", extensions=(".wav", ".mp3", ".aiff"))
+        try:
+            resolved_source = resolve_soundtrack_source(source)
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Invalid Source Path",
+                f"Source file for {title} cannot be used on this system.\n\n{exc}",
+            )
+            return False
+        source = self.validate_path(str(resolved_source), f"Source file for {title}", extensions=(".wav", ".mp3", ".aiff"))
         if not source:
             return False
 
@@ -1259,11 +1305,13 @@ class SoundtrackViewer(QMainWindow):
                     self.settings = prev_settings
                     self.write_settings()
                     return
-                filename = self.get_ptrs_hash() + ".json"
+                key = str(self.get_ptrs_hash())
+                Platform.migrate_legacy_pointer(key)
+                filename = Platform.pointer_cache_path(key)
                 if os.path.isfile(filename):
                     self.refill_and_reload()
                 else:
-                    self.start_pointer_scan(filename, self.refill_and_reload)
+                    self.start_pointer_scan(str(filename), self.refill_and_reload)
         else:
             print("Settings canceled")
         
@@ -1340,8 +1388,10 @@ class SoundtrackViewer(QMainWindow):
             return  # nothing selected
         if not self.get_ptrs_hash():
             return
-        filename = self.get_ptrs_hash() + ".json"
-        with open(filename, "r") as file:
+        key = str(self.get_ptrs_hash())
+        Platform.migrate_legacy_pointer(key)
+        filename = Platform.pointer_cache_path(key)
+        with open(filename, "r", encoding="utf-8") as file:
             ptrs = json.load(file)
         key = list(ptrs)[row]
         self.set_table_row(row, ptrs[key], inner=True)
@@ -1405,20 +1455,21 @@ class SoundtrackViewer(QMainWindow):
 
         # remove entry from the overrides object
         try:
-            filename = str(self.get_ptrs_hash()) + ".json"
+            ptr_key = str(self.get_ptrs_hash())
+            Platform.migrate_legacy_pointer(ptr_key)
+            filename = Platform.pointer_cache_path(ptr_key)
             if os.path.isfile(filename):
-                with open(filename, "r") as file:
+                with open(filename, "r", encoding="utf-8") as file:
                     ptrs = json.load(file)
                 del ptrs[key]["overrides"][col_to_key(selected.column())]
                 if len(ptrs[key]["overrides"]) == 0:
                     del ptrs[key]["overrides"]
-                with open(filename, "w") as file:
-                    json.dump(ptrs, file, indent=2)
+                Platform.atomic_write_json(filename, ptrs, indent=2)
 
         except FileNotFoundError:
-            QMessageBox.critical(self, "Critical Error", f"Undisambiguate Error: Pointers file \"{self.get_ptrs_hash()}.json\" not found. Try pressing Reset.")
+            QMessageBox.critical(self, "Critical Error", f"Undisambiguate Error: Pointers file \"{Platform.pointer_cache_path(str(self.get_ptrs_hash()))}\" not found. Try pressing Reset.")
         except json.JSONDecodeError:
-            QMessageBox.critical(self, "Critical Error", f"Undisambiguate Error: Invalid JSON in \"{self.get_ptrs_hash()}.json\". Try pressing Reset.")
+            QMessageBox.critical(self, "Critical Error", f"Undisambiguate Error: Invalid JSON in \"{Platform.pointer_cache_path(str(self.get_ptrs_hash()))}\". Try pressing Reset.")
         except Exception as e:
             QMessageBox.critical(self, "Critical Error", f"Undisambiguate Error: {e}")
         # revert cell to previous state
