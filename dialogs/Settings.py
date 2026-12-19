@@ -101,6 +101,15 @@ def normalize_settings_path(value: str) -> str:
     return os.path.normpath(os.path.abspath(os.path.expanduser(text)))
 
 
+def _is_thread_running(thread) -> bool:
+    if thread is None:
+        return False
+    try:
+        return bool(thread.isRunning())
+    except RuntimeError:
+        return False
+
+
 def run_dependency_check(script_path=None, timeout=120) -> dict:
     script = (
         Path(script_path)
@@ -278,21 +287,31 @@ class SettingsDialog(QDialog):
             self.test_sx_button.setEnabled(enabled)
 
     def _start_setup_check(self, kind, audio_path=""):
-        if self._setup_thread is not None and self._setup_thread.isRunning():
+        if _is_thread_running(self._setup_thread):
             return
+        if self._setup_thread is not None:
+            self._setup_thread = None
+            self._setup_worker = None
         self._set_setup_buttons_enabled(False)
         self.setup_status_label.setText(
             "Checking dependencies..." if kind == "deps" else "Testing sx conversion..."
         )
-        self._setup_thread = QThread(self)
-        self._setup_worker = SetupCheckWorker(kind, audio_path)
-        self._setup_worker.moveToThread(self._setup_thread)
-        self._setup_thread.started.connect(self._setup_worker.run)
-        self._setup_worker.finished.connect(self._on_setup_finished)
-        self._setup_worker.finished.connect(self._setup_thread.quit)
-        self._setup_worker.finished.connect(self._setup_worker.deleteLater)
-        self._setup_thread.finished.connect(self._setup_thread.deleteLater)
-        self._setup_thread.start()
+        thread = QThread(self)
+        worker = SetupCheckWorker(kind, audio_path)
+        self._setup_thread = thread
+        self._setup_worker = worker
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_setup_finished)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._on_setup_thread_finished)
+        thread.finished.connect(thread.deleteLater)
+        thread.start()
+
+    def _on_setup_thread_finished(self):
+        self._setup_thread = None
+        self._setup_worker = None
 
     def start_dependency_check(self):
         self._start_setup_check("deps")
@@ -325,7 +344,7 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(self, "sx Conversion Test", message)
 
     def closeEvent(self, event):
-        if self._setup_thread is not None and self._setup_thread.isRunning():
+        if _is_thread_running(self._setup_thread):
             self.setup_status_label.setText("A setup check is still running; please wait for it to finish.")
             event.ignore()
             return

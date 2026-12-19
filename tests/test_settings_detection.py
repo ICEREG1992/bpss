@@ -139,6 +139,19 @@ class SettingsDetectionTests(unittest.TestCase):
             self.assertFalse(cache_dir.exists())
             self.assertIn(str(cache_dir), information.call_args.args[2])
 
+    def test_stale_deleted_qthread_wrapper_is_not_running(self):
+        class RunningThread:
+            def isRunning(self):
+                return True
+
+        class DeletedThread:
+            def isRunning(self):
+                raise RuntimeError("wrapped C/C++ object of type QThread has been deleted")
+
+        self.assertFalse(Settings._is_thread_running(None))
+        self.assertFalse(Settings._is_thread_running(DeletedThread()))
+        self.assertTrue(Settings._is_thread_running(RunningThread()))
+
 
 if __name__ == "__main__":
     unittest.main()
