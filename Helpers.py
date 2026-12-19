@@ -10,7 +10,7 @@ SAFE_PATH_RE = re.compile(r"^[A-Za-z0-9 _.\-()\\/:]+$")
 SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9 _.\-()]+$")
 
 def resource_path(path):
-    base_path = getattr(sys, '_MEIPASS', os.path.abspath("."))
+    base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base_path, path)
 
 def validate_path_rules(path, label, extensions=None, enforce_filename_rules=False):
