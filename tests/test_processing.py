@@ -85,6 +85,98 @@ class ProcessingSubprocessTests(unittest.TestCase):
             self.assertEqual(Processing.validate_ffmpeg(), "/usr/bin/ffmpeg")
         self.assertEqual(run.call_count, 2)
 
+    def test_cleanup_and_find_sx_outputs_are_case_insensitive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"BPSS_CACHE_DIR": str(Path(tmp) / "cache")}, clear=False):
+                work_dir = Processing.Platform.work_dir()
+                work_dir.mkdir(parents=True)
+                base = work_dir / "STREAM1"
+                uppercase_snr = work_dir / "STREAM1.SNR"
+                uppercase_sns = work_dir / "STREAM1.SNS"
+                uppercase_snr.write_bytes(b"snr")
+                uppercase_sns.write_bytes(b"sns")
+                self.assertEqual(
+                    set(Processing.find_sx_outputs(base)),
+                    {uppercase_snr, uppercase_sns},
+                )
+                Processing.cleanup_stream_outputs(base)
+                self.assertFalse(uppercase_snr.exists())
+                self.assertFalse(uppercase_sns.exists())
+
+    def test_convert_song_normalizes_mixed_case_outputs_and_caches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_sx = base / "fake_sx.sh"
+            fake_sx.write_text(
+                "#!/usr/bin/env bash\n"
+                "out=''\n"
+                "for arg in \"$@\"; do out=\"$arg\"; done\n"
+                "out=\"${out#-=}\"\n"
+                "printf 'snr-data' > \"${out}.SNR\"\n"
+                "printf 'sns-data' > \"${out}.SNS\"\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_sx.chmod(0o755)
+            source = base / "song.wav"
+            source.write_bytes(b"not-real-audio")
+            env = {"BPSS_CACHE_DIR": str(base / "cache")}
+            with mock.patch.dict(os.environ, env, clear=False):
+                Processing.convertSong(
+                    str(source),
+                    "TESTSTREAM",
+                    {"audio": str(fake_sx), "match": False, "normalize": False},
+                    "song",
+                    None,
+                )
+                work_dir = Processing.Platform.work_dir()
+                self.assertEqual((work_dir / "TESTSTREAM.snr").read_bytes(), b"snr-data")
+                self.assertEqual((work_dir / "TESTSTREAM.sns").read_bytes(), b"sns-data")
+                names = {p.name for p in work_dir.iterdir()}
+                self.assertNotIn("TESTSTREAM.SNR", names)
+                self.assertNotIn("TESTSTREAM.SNS", names)
+                cache_files = list(Processing.Platform.sx_cache_dir().iterdir())
+                self.assertEqual(len(cache_files), 2)
+                self.assertFalse(any(p.name.endswith(".tmp") for p in cache_files))
+
+                # A corrupt/unavailable sx path must not be used on a cache hit.
+                Processing.convertSong(
+                    str(source),
+                    "TESTSTREAM",
+                    {"audio": str(base / "missing-sx"), "match": False, "normalize": False},
+                    "song",
+                    None,
+                )
+                self.assertTrue((work_dir / "TESTSTREAM.snr").exists())
+                self.assertTrue((work_dir / "TESTSTREAM.sns").exists())
+
+    def test_convert_song_clears_stale_outputs_before_sx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_sx = base / "fake_sx.sh"
+            fake_sx.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            fake_sx.chmod(0o755)
+            source = base / "song.wav"
+            source.write_bytes(b"not-real-audio")
+            env = {"BPSS_CACHE_DIR": str(base / "cache")}
+            with mock.patch.dict(os.environ, env, clear=False):
+                work_dir = Processing.Platform.work_dir()
+                work_dir.mkdir(parents=True)
+                stale_snr = work_dir / "TESTSTREAM.SNR"
+                stale_sns = work_dir / "TESTSTREAM.SNS"
+                stale_snr.write_bytes(b"stale")
+                stale_sns.write_bytes(b"stale")
+                with self.assertRaisesRegex(RuntimeError, "sx did not produce expected output"):
+                    Processing.convertSong(
+                        str(source),
+                        "TESTSTREAM",
+                        {"audio": str(fake_sx), "match": False, "normalize": False},
+                        "song",
+                        None,
+                    )
+                self.assertFalse(stale_snr.exists())
+                self.assertFalse(stale_sns.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

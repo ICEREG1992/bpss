@@ -8,6 +8,7 @@ import subprocess
 import zipfile
 import hashlib
 import datetime
+import tempfile
 from pathlib import Path
 import mutagen
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -579,7 +580,7 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
             return
         if set_progress: set_progress(int((step * count) + 45), f"Updating \"{st[s[2]]['strings']['title']}\"...")
         # get the .snr file, then write those contents at 0x10 of the corresponding data file
-        snr_path = Platform.work_dir() / (s[1] + ".SNR")
+        snr_path = stream_temp_paths(s[1])[1]
         dat_path = resolve_case_insensitive(
             Path(tempLoc) / "GenericRwacWaveContent" / (data[s[2]]["id"].upper() + ".dat")
         )
@@ -593,7 +594,7 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
         dat_navigator.close()
         
         # write original .sns to .old
-        temp_sns_path = Platform.work_dir() / (s[1] + ".sns")
+        temp_sns_path = stream_temp_paths(s[1])[2]
         sns_path = resolve_case_insensitive(
             os.path.join(settings["game"], "SOUND", "STREAMS", s[1].upper() + ".SNS")
         )
@@ -684,18 +685,95 @@ def reset_files(settings, set_progress=None):
     if set_progress: set_progress(100, end_message)
 
 
+def stream_temp_paths(stream):
+    base = Platform.work_dir() / stream
+    return base, Path(f"{base}.snr"), Path(f"{base}.sns")
+
+
+def _stream_output_candidates(base):
+    base = Path(base)
+    work_dir = Platform.work_dir()
+    stem = base.name.casefold()
+    snr_files = []
+    sns_files = []
+    if work_dir.is_dir():
+        for entry in work_dir.iterdir():
+            if not entry.is_file():
+                continue
+            name = entry.name.casefold()
+            if name == f"{stem}.snr":
+                snr_files.append(entry)
+            elif name == f"{stem}.sns":
+                sns_files.append(entry)
+    return snr_files, sns_files
+
+
+def cleanup_stream_outputs(base):
+    base = Path(base)
+    snr_files, sns_files = _stream_output_candidates(base)
+    for entry in [*snr_files, *sns_files]:
+        try:
+            entry.unlink()
+        except FileNotFoundError:
+            pass
+
+
+def find_sx_outputs(base):
+    base = Path(base)
+    snr_files, sns_files = _stream_output_candidates(base)
+    if len(snr_files) > 1 or len(sns_files) > 1:
+        names = ", ".join(str(p) for p in [*snr_files, *sns_files])
+        raise RuntimeError(f"Ambiguous sx output files for \"{base.name}\": {names}")
+    if not snr_files or not sns_files:
+        missing = []
+        if not snr_files:
+            missing.append(f"{base.name}.snr")
+        if not sns_files:
+            missing.append(f"{base.name}.sns")
+        raise RuntimeError(f"sx did not produce expected output files: {', '.join(missing)}")
+    return snr_files[0], sns_files[0]
+
+
+def _cache_copy(src, dst):
+    src = Path(src)
+    dst = Path(dst)
+    if dst.exists():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        shutil.copy2(src, tmp_path)
+        os.replace(tmp_path, dst)
+        return True
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
 def convertSong(file, stream, settings, song, default=None):
     source_path = require_path_rules(os.path.abspath(file), "Source file")
     work_dir = Platform.work_dir()
-    temp_path = os.path.abspath(str(work_dir / stream))
+    base_path, temp_snr_path, temp_sns_path = stream_temp_paths(stream)
+    temp_path = os.path.abspath(str(base_path))
     sx_path = os.path.abspath(settings["audio"])
-    temp_snr = temp_path + ".snr"
-    temp_sns = temp_path + ".sns"
+    temp_snr = str(temp_snr_path)
+    temp_sns = str(temp_sns_path)
     temp_pre = temp_path + "_pre.wav"
     sx_cache_dir = Platform.sx_cache_dir()
 
     os.makedirs(os.path.dirname(temp_path), exist_ok=True)
     os.makedirs(sx_cache_dir, exist_ok=True)
+    cleanup_stream_outputs(base_path)
+    if os.path.exists(temp_pre):
+        try:
+            os.remove(temp_pre)
+        except OSError:
+            pass
 
     # figure out whether we should match this slot's stock sample rate / loudness
     default = default or {}
@@ -714,7 +792,6 @@ def convertSong(file, stream, settings, song, default=None):
         shutil.copy2(cached_snr, temp_snr)
         shutil.copy2(cached_sns, temp_sns)
         return
-
     sx_input = source_path
     try:
         if needs_prep:
@@ -739,21 +816,26 @@ def convertSong(file, stream, settings, song, default=None):
                 pass
 
     if not os.path.exists(temp_snr) or not os.path.exists(temp_sns):
+        try:
+            actual_snr, actual_sns = find_sx_outputs(base_path)
+            if actual_snr != temp_snr_path:
+                os.replace(actual_snr, temp_snr_path)
+            if actual_sns != temp_sns_path:
+                os.replace(actual_sns, temp_sns_path)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"sx did not produce expected output for \"{os.path.basename(source_path)}\": {exc}. "
+                "Try a shorter path or placing the file in a directory without any special characters."
+            ) from None
+
+    if not os.path.exists(temp_snr) or not os.path.exists(temp_sns):
         raise RuntimeError(
             f"sx did not produce expected output for \"{os.path.basename(source_path)}\". "
             "Try a shorter path or placing the file in a directory without any special characters."
         )
 
-    if not os.path.exists(cached_snr):
-        try:
-            shutil.copy2(temp_snr, cached_snr)
-        except OSError:
-            pass
-    if not os.path.exists(cached_sns):
-        try:
-            shutil.copy2(temp_sns, cached_sns)
-        except OSError:
-            pass
+    _cache_copy(temp_snr, cached_snr)
+    _cache_copy(temp_sns, cached_sns)
     
 
 def export_files(settings, filename, export_path, set_progress=None):
