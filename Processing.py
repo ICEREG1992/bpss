@@ -19,7 +19,7 @@ TARGET_LUFS_CLASSICAL = -6
 TARGET_LUFS = -4.5
 
 def run_external(command, action):
-    result = subprocess.run(command, creationflags=subprocess.CREATE_NO_WINDOW)
+    result = subprocess.run(command, **Platform.hidden_process_kwargs())
     if result.returncode != 0:
         raise RuntimeError(f"{action} failed with exit code {result.returncode}.")
     return result
@@ -31,7 +31,7 @@ def run_ffmpeg(args):
         text=True,
         encoding="utf-8",
         errors="replace",
-        creationflags=subprocess.CREATE_NO_WINDOW,
+        **Platform.hidden_process_kwargs(),
     )
 
 def get_samplerate(path):
@@ -600,7 +600,7 @@ def convertSong(file, stream, settings, song, default=None):
 
         result = subprocess.run(
             [sx_path, '-sndplayer', '-ealayer3_int', '-vbr100', '-playlocstream', sx_input, f"-={temp_path}"],
-            creationflags=subprocess.CREATE_NO_WINDOW
+            **Platform.hidden_process_kwargs()
         )
         if result.returncode != 0:
             raise RuntimeError(
