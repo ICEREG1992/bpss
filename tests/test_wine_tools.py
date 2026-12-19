@@ -255,6 +255,50 @@ class WineToolsTests(unittest.TestCase):
                 self.assertNotEqual(prep["output_base"], str(output))
                 staged_input.unlink()
 
+    def test_classify_sx_failure_categories(self):
+        with mock.patch.object(WineTools.shutil, "which", return_value=None):
+            diag = WineTools.classify_sx_failure(
+                53, "", "err:module:import_dll Library msvcp140.dll not found", prefix="/tmp/prefix"
+            )
+        self.assertEqual(diag["category"], "missing_dll")
+        self.assertIn("vcrun2015", diag["hint"])
+        self.assertIn("/tmp/prefix", diag["hint"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sx = Path(tmp) / "sx.exe"
+            sx.write_bytes(make_pe(0x014C))
+            diag = WineTools.classify_sx_failure(
+                193, "", "wine: Bad EXE format for Z:\\sx.exe", sx_path=sx, prefix="/tmp/prefix"
+            )
+        self.assertEqual(diag["category"], "missing_32bit")
+        self.assertIn("wine32", diag["hint"])
+
+        diag = WineTools.classify_sx_failure(1, "", "wine: failed to initialize", prefix="/tmp/prefix")
+        self.assertEqual(diag["category"], "prefix")
+        self.assertIn("prefix", diag["hint"].lower())
+
+        diag = WineTools.classify_sx_failure(1, "", "cannot open display", prefix="/tmp/prefix")
+        self.assertEqual(diag["category"], "display")
+
+        diag = WineTools.classify_sx_failure(-1, "", "", prefix="/tmp/prefix", timed_out=True)
+        self.assertEqual(diag["category"], "timeout")
+
+        diag = WineTools.classify_sx_failure(2, "", "something bad happened", prefix="/tmp/prefix")
+        self.assertEqual(diag["category"], "sx_error")
+        self.assertIn("something bad happened", diag["tail"])
+
+    def test_raise_sx_failure_logs_and_mentions_log_path(self):
+        with mock.patch.object(WineTools.Platform, "append_log", return_value=Path("/tmp/wine_sx.log")) as log:
+            with self.assertRaisesRegex(RuntimeError, "Full log: /tmp/wine_sx.log"):
+                WineTools.raise_sx_failure(
+                    ["/usr/bin/wine", "sx.exe"],
+                    2,
+                    "",
+                    "generic error",
+                    prefix="/tmp/prefix",
+                )
+        self.assertIn("generic error", log.call_args.args[1])
+
 
 if __name__ == "__main__":
     unittest.main()

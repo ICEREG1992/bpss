@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -401,4 +402,145 @@ def prepare_sx_invocation(source_path, output_path, *, prefix=None, timeout=120)
         "staged_output": staged_output,
         "cleanup": cleanup,
     }
+
+
+def _hint_for_category(category: str, prefix: str) -> str:
+    if category == "missing_dll":
+        winetricks = shutil.which("winetricks")
+        cmd = f"WINEPREFIX={shlex.quote(prefix)} winetricks -q vcrun2015"
+        if winetricks:
+            return f"Install the Visual C++ runtime into the managed prefix (after confirming): {cmd}"
+        return (
+            "Install winetricks (Debian/Ubuntu: sudo apt install winetricks; Arch: winetricks) "
+            f"and then run: {cmd}"
+        )
+    if category == "missing_32bit":
+        return (
+            "sx.exe is 32-bit and needs 32-bit Wine support. Debian/Ubuntu: "
+            "sudo dpkg --add-architecture i386 && sudo apt update && sudo apt install wine32:i386. "
+            "Arch: enable the multilib repository and install the 32-bit Wine package."
+        )
+    if category == "prefix":
+        return (
+            f"The Wine prefix at {prefix} may be broken or inaccessible. Close Wine processes, "
+            "move that directory aside for diagnosis, and re-run setup to recreate it."
+        )
+    if category == "display":
+        return (
+            "Wine could not open a display. Run BPSS from a graphical session (or under xvfb-run) "
+            "and ensure DISPLAY/the Wayland session is available."
+        )
+    if category == "timeout":
+        return "The sx conversion timed out. Close any hanging Wine/sx processes and try again."
+    return (
+        "Check the full Wine/sx log, test the conversion from Settings, and verify the source audio "
+        "and sx.exe selection."
+    )
+
+
+def classify_sx_failure(
+    returncode,
+    stdout: str = "",
+    stderr: str = "",
+    *,
+    sx_path=None,
+    prefix=None,
+    timed_out: bool = False,
+) -> dict:
+    prefix_text = str(prefix if prefix is not None else Platform.wine_prefix_dir())
+    combined = f"{stderr or ''}\n{stdout or ''}".strip()
+    text = combined.lower()
+    sx_info = inspect_sx_architecture(sx_path) if sx_path else None
+    is_32bit = bool(sx_info and sx_info.get("is_32bit"))
+
+    if timed_out or "timed out" in text:
+        category = "timeout"
+        label = "conversion timed out"
+    elif any(token in text for token in ("import_dll", "msvcp140", "vcruntime140", "msvcr")) or (
+        ".dll" in text and "not found" in text
+    ):
+        category = "missing_dll"
+        label = "missing Microsoft runtime DLL"
+    elif (
+        "bad exe format" in text
+        or "wine32" in text
+        or (is_32bit and (returncode in (193, 126) or "could not load" in text or "32-bit" in text))
+    ):
+        category = "missing_32bit"
+        label = "32-bit Wine support is required"
+    elif any(token in text for token in ("failed to initialize", "wineprefix", "wineserver", "prefix")):
+        category = "prefix"
+        label = "Wine prefix problem"
+    elif any(token in text for token in ("cannot open display", "no available video device", "x11")):
+        category = "display"
+        label = "Wine display problem"
+    else:
+        category = "sx_error"
+        label = "sx conversion failed"
+
+    return {
+        "category": category,
+        "label": label,
+        "returncode": returncode,
+        "stdout": stdout or "",
+        "stderr": stderr or "",
+        "tail": _tail(combined, 1500),
+        "hint": _hint_for_category(category, prefix_text),
+        "prefix": prefix_text,
+        "sx_path": str(sx_path) if sx_path else None,
+        "timed_out": bool(timed_out),
+    }
+
+
+def log_sx_failure(diagnostic: dict, command=None) -> str | None:
+    timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    command_text = shlex.join([str(part) for part in command]) if command else ""
+    text = (
+        f"[{timestamp}] Wine/sx failure ({diagnostic.get('category')})\n"
+        f"command: {command_text}\n"
+        f"exit: {diagnostic.get('returncode')}\n"
+        f"prefix: {diagnostic.get('prefix')}\n"
+        f"sx: {diagnostic.get('sx_path')}\n"
+        f"stdout:\n{diagnostic.get('stdout', '')}\n"
+        f"stderr:\n{diagnostic.get('stderr', '')}\n\n"
+    )
+    path = Platform.append_log("wine_sx.log", text)
+    return str(path) if path else None
+
+
+def format_sx_failure(diagnostic: dict, log_path: str | None = None) -> str:
+    lines = [
+        f"Wine/sx conversion failed ({diagnostic.get('label')}; exit code {diagnostic.get('returncode')})."
+    ]
+    tail = diagnostic.get("tail")
+    if tail:
+        lines.append(f"\nDetails:\n{tail}")
+    hint = diagnostic.get("hint")
+    if hint:
+        lines.append(f"\nFix: {hint}")
+    if log_path:
+        lines.append(f"\nFull log: {log_path}")
+    return "\n".join(lines)
+
+
+def raise_sx_failure(
+    command,
+    returncode,
+    stdout: str = "",
+    stderr: str = "",
+    *,
+    sx_path=None,
+    prefix=None,
+    timed_out: bool = False,
+):
+    diagnostic = classify_sx_failure(
+        returncode,
+        stdout,
+        stderr,
+        sx_path=sx_path,
+        prefix=prefix,
+        timed_out=timed_out,
+    )
+    log_path = log_sx_failure(diagnostic, command)
+    raise RuntimeError(format_sx_failure(diagnostic, log_path))
 

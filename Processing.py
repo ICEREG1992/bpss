@@ -11,6 +11,7 @@ import datetime
 import errno
 import signal
 import tempfile
+import time
 from pathlib import Path
 import mutagen
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -64,7 +65,7 @@ def _terminate_process_tree(proc):
         pass
 
 
-def _run_cancellable(command, is_cancelled=None, poll_interval=0.05, env=None):
+def _run_cancellable(command, is_cancelled=None, poll_interval=0.05, env=None, timeout=None):
     kwargs = dict(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -84,11 +85,19 @@ def _run_cancellable(command, is_cancelled=None, poll_interval=0.05, env=None):
     proc = subprocess.Popen(list(command), **kwargs)
     stdout = ""
     stderr = ""
+    start_time = time.monotonic()
     try:
         while True:
             if is_cancelled and is_cancelled():
                 _terminate_process_tree(proc)
                 raise ConversionCancelled("Conversion canceled")
+            if timeout is not None and time.monotonic() - start_time > timeout:
+                _terminate_process_tree(proc)
+                try:
+                    proc.communicate(timeout=1)
+                except Exception:
+                    pass
+                raise subprocess.TimeoutExpired(list(command), timeout)
             try:
                 stdout, stderr = proc.communicate(timeout=poll_interval)
                 break
@@ -1029,8 +1038,37 @@ def convertSong(file, stream, settings, song, default=None, is_cancelled=None):
             input_arg,
             f"-={output_arg}",
         ]
-        result = _run_cancellable(command, is_cancelled=is_cancelled, env=env)
+        try:
+            result = _run_cancellable(
+                command,
+                is_cancelled=is_cancelled,
+                env=env,
+                timeout=settings.get("sx_timeout"),
+            )
+        except subprocess.TimeoutExpired:
+            if use_wine:
+                WineTools.raise_sx_failure(
+                    command,
+                    -1,
+                    "",
+                    "",
+                    sx_path=sx_path,
+                    prefix=prep.get("prefix"),
+                    timed_out=True,
+                )
+            raise RuntimeError(
+                f"sx conversion timed out while converting \"{os.path.basename(source_path)}\"."
+            ) from None
         if result.returncode != 0:
+            if use_wine:
+                WineTools.raise_sx_failure(
+                    command,
+                    result.returncode,
+                    result.stdout,
+                    result.stderr,
+                    sx_path=sx_path,
+                    prefix=prep.get("prefix"),
+                )
             _log_failure("sx convert", command, result)
             raise RuntimeError(
                 f"sx failed with exit code {result.returncode} while converting \"{os.path.basename(source_path)}\"."

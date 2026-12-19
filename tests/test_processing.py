@@ -396,12 +396,13 @@ class ProcessingSubprocessTests(unittest.TestCase):
             staged_base = base / "stage" / "out_abc"
             staged_base.parent.mkdir(parents=True)
 
-            def fake_run(command, is_cancelled=None, poll_interval=0.05, env=None):
+            def fake_run(command, is_cancelled=None, poll_interval=0.05, env=None, timeout=None):
                 self.assertEqual(command[0], "/usr/bin/wine")
                 self.assertEqual(command[1], str(fake_sx))
                 self.assertIn(r"Z:\safe\song.wav", command)
                 self.assertIn(r"-=Z:\safe\out_abc", command)
                 self.assertEqual(env["WINEPREFIX"], str(base / "prefix"))
+                self.assertIsNone(timeout)
                 (staged_base.parent / "out_abc.SNR").write_bytes(b"snr")
                 (staged_base.parent / "out_abc.SNS").write_bytes(b"sns")
                 return Processing.subprocess.CompletedProcess(command, 0, "", "")
@@ -437,6 +438,48 @@ class ProcessingSubprocessTests(unittest.TestCase):
                 self.assertEqual((work_dir / "TESTSTREAM.snr").read_bytes(), b"snr")
                 self.assertEqual((work_dir / "TESTSTREAM.sns").read_bytes(), b"sns")
             self.assertEqual(list(staged_base.parent.glob("out_abc.*")), [])
+
+    def test_convert_song_wine_failure_uses_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_sx = base / "sx.exe"
+            fake_sx.write_bytes(b"MZ")
+            source = base / "song.wav"
+            source.write_bytes(b"not-real-audio")
+            env = {"BPSS_CACHE_DIR": str(base / "cache")}
+            prepared = {
+                "prefix": str(base / "prefix"),
+                "wine": "/usr/bin/wine",
+                "env": {"WINEPREFIX": str(base / "prefix")},
+                "input_path": str(source),
+                "input_windows": r"Z:\safe\song.wav",
+                "output_base": str(base / "out"),
+                "output_windows": r"Z:\safe\out",
+                "staged_output": False,
+                "cleanup": [],
+            }
+            failed = Processing.subprocess.CompletedProcess(
+                ["/usr/bin/wine"], 53, "", "err:module:import_dll Library msvcp140.dll not found"
+            )
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                Processing.WineTools, "looks_like_pe", return_value=True
+            ), mock.patch.object(
+                Processing.WineTools, "prepare_sx_invocation", return_value=prepared
+            ), mock.patch.object(
+                Processing, "_run_cancellable", return_value=failed
+            ), mock.patch.object(
+                Processing.WineTools.Platform, "append_log", return_value=base / "wine.log"
+            ):
+                with self.assertRaisesRegex(RuntimeError, "missing Microsoft runtime DLL") as ctx:
+                    Processing.convertSong(
+                        str(source),
+                        "TESTSTREAM",
+                        {"audio": str(fake_sx), "match": False, "normalize": False},
+                        "song",
+                        None,
+                    )
+            self.assertIn("vcrun2015", str(ctx.exception))
+            self.assertIn("Full log", str(ctx.exception))
 
 
 if __name__ == "__main__":
