@@ -13,6 +13,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import QIcon
 from Helpers import resource_path, coerce_bool
 import Platform
+import SteamDetect
 import SxSelfTest
 
 
@@ -223,7 +224,9 @@ class SettingsDialog(QDialog):
         
         # Build layout
 
-        self.burnout_path = self.create_dir_selector("Burnout Paradise Installation Path", "game", layout)
+        self.burnout_path = self.create_dir_selector(
+            "Burnout Paradise Installation Path", "game", layout, detect_func=self.detect_game_path
+        )
         self.soundx_path = self.create_file_selector("EA SoundXchange Path", "audio", layout)
         self.yap_path = self.create_file_selector("YAP Path", "yap", layout)
 
@@ -276,6 +279,10 @@ class SettingsDialog(QDialog):
             yap_path = find_initial_yap_path()
             if yap_path:
                 self.yap_path.setText(str(yap_path))
+        if not self.game_input.text().strip():
+            detected_game = SteamDetect.find_burnout_installation()
+            if detected_game:
+                self.game_input.setText(str(detected_game))
         self.setLayout(layout)
 
         # Let the layout decide the height
@@ -350,7 +357,21 @@ class SettingsDialog(QDialog):
             return
         super().closeEvent(event)
 
-    def create_dir_selector(self, label_text, key, parent_layout):
+    def detect_game_path(self):
+        found = SteamDetect.find_burnout_installation()
+        if found:
+            self.game_input.setText(str(found))
+            if hasattr(self, "setup_status_label"):
+                self.setup_status_label.setText(f"Detected game at {found}")
+        else:
+            QMessageBox.warning(
+                self,
+                "Burnout Paradise Not Found",
+                "Could not find a Steam installation of Burnout Paradise in regular or Flatpak Steam libraries.\n\n"
+                "Browse to the game installation folder manually instead.",
+            )
+
+    def create_dir_selector(self, label_text, key, parent_layout, detect_func=None):
         label = QLabel(label_text)
         line_edit = QLineEdit(self.settings.get(key, ""))
         line_edit.setMinimumHeight(self.control_height)
@@ -367,6 +388,11 @@ class SettingsDialog(QDialog):
 
         hbox = QHBoxLayout()
         hbox.addWidget(line_edit)
+        if detect_func is not None:
+            detect_button = QPushButton("Detect")
+            detect_button.setMinimumHeight(self.control_height)
+            detect_button.clicked.connect(detect_func)
+            hbox.addWidget(detect_button)
         hbox.addWidget(browse_button)
 
         parent_layout.addWidget(label)

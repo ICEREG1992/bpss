@@ -36,6 +36,8 @@ On Linux, `YAP` is built natively, `ffmpeg` is the system binary, and the Window
 
 2. Build native YAP by following [YAP's Linux build instructions](../YAP/README.md). Put the resulting binary at `../YAP/build/YAP` (auto-detected), `bpss/bin/YAP`, or point BPSS at it in Settings or with `BPSS_YAP_PATH`.
 
+   On Linux, BPSS searches regular Steam libraries (`~/.steam/steam`, `~/.local/share/Steam`), Flatpak Steam libraries (`~/.var/app/com.valvesoftware.Steam/...`), and any libraries listed in `libraryfolders.vdf`, then prefills the game path when the field is empty. Use the **Detect** button in Settings to search again.
+
 3. Run the setup script. It automates the non-root parts (uv-managed Python 3.12, `.venv`, `uv sync --frozen`, XDG directories), shows the exact Debian/Arch package command for anything missing, and asks before running `sudo`:
 
    ```bash
