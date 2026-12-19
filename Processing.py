@@ -7,6 +7,7 @@ import struct
 import subprocess
 import zipfile
 import hashlib
+import datetime
 import mutagen
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from HexNavigator import HexNavigator
@@ -14,19 +15,121 @@ from Helpers import resource_path, require_path_rules, hash_file
 from PyQt5.QtCore import QThread
 import Platform
 
-FFMPEG_EXE = resource_path("ffmpeg.exe")
 TARGET_LUFS_CLASSICAL = -6
 TARGET_LUFS = -4.5
+REQUIRED_FFMPEG_FILTERS = ("loudnorm", "alimiter", "asoftclip")
+_FFMPEG_VALIDATED: set[str] = set()
+
+
+def _process_tail(result, max_chars=1200):
+    text = ((getattr(result, "stderr", "") or "") + "\n" + (getattr(result, "stdout", "") or "")).strip()
+    if not text:
+        return ""
+    if len(text) > max_chars:
+        return "..." + text[-max_chars:]
+    return text
+
+
+def _log_failure(label, command, result):
+    try:
+        timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        text = (
+            f"[{timestamp}] {label}\n"
+            f"command: {command!r}\n"
+            f"exit: {getattr(result, 'returncode', None)}\n"
+            f"stdout:\n{getattr(result, 'stdout', '') or ''}\n"
+            f"stderr:\n{getattr(result, 'stderr', '') or ''}\n\n"
+        )
+        Platform.append_log("process.log", text)
+    except Exception:
+        pass
+
+
+def resolve_ffmpeg():
+    override = os.environ.get("BPSS_FFMPEG_PATH", "")
+    if override:
+        if os.path.isfile(override) and os.access(override, os.X_OK):
+            return override
+        raise RuntimeError(f"ffmpeg configured via BPSS_FFMPEG_PATH is not executable: {override}")
+    if Platform.is_windows():
+        bundled = resource_path("ffmpeg.exe")
+        if os.path.isfile(bundled):
+            return bundled
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    raise RuntimeError(
+        "ffmpeg executable not found. Install ffmpeg (Debian/Ubuntu: sudo apt install ffmpeg; "
+        "Arch: sudo pacman -S ffmpeg) or set BPSS_FFMPEG_PATH."
+    )
+
+
+def _ffmpeg_filter_names(output):
+    names = set()
+    for line in (output or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and re.fullmatch(r"[TSC.]{2}", parts[0]):
+            names.add(parts[1])
+    return names
+
+
+def validate_ffmpeg(ffmpeg_exe=None):
+    ffmpeg = ffmpeg_exe or resolve_ffmpeg()
+    if ffmpeg in _FFMPEG_VALIDATED:
+        return ffmpeg
+    version = subprocess.run(
+        [ffmpeg, "-version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **Platform.hidden_process_kwargs(),
+    )
+    if version.returncode != 0:
+        _log_failure("ffmpeg version check", [ffmpeg, "-version"], version)
+        raise RuntimeError(f"ffmpeg could not be started ({ffmpeg}):\n{_process_tail(version)}")
+    filters = subprocess.run(
+        [ffmpeg, "-hide_banner", "-filters"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **Platform.hidden_process_kwargs(),
+    )
+    if filters.returncode != 0:
+        _log_failure("ffmpeg filter check", [ffmpeg, "-hide_banner", "-filters"], filters)
+        raise RuntimeError(f"could not list ffmpeg filters ({ffmpeg}):\n{_process_tail(filters)}")
+    available = _ffmpeg_filter_names(filters.stdout)
+    missing = [name for name in REQUIRED_FFMPEG_FILTERS if name not in available]
+    if missing:
+        raise RuntimeError(
+            "ffmpeg is missing required filters: " + ", ".join(missing) + ". Install a newer ffmpeg build."
+        )
+    _FFMPEG_VALIDATED.add(ffmpeg)
+    return ffmpeg
+
 
 def run_external(command, action):
-    result = subprocess.run(command, **Platform.hidden_process_kwargs())
+    result = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **Platform.hidden_process_kwargs(),
+    )
     if result.returncode != 0:
-        raise RuntimeError(f"{action} failed with exit code {result.returncode}.")
+        _log_failure(action, command, result)
+        tail = _process_tail(result)
+        detail = f"\n{tail}" if tail else ""
+        raise RuntimeError(f"{action} failed with exit code {result.returncode}.{detail}")
     return result
 
-def run_ffmpeg(args):
+
+def run_ffmpeg(args, ffmpeg_exe=None):
+    ffmpeg = ffmpeg_exe or resolve_ffmpeg()
     return subprocess.run(
-        [FFMPEG_EXE, "-hide_banner", "-nostdin", *args],
+        [ffmpeg, "-hide_banner", "-nostdin", *args],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -88,7 +191,8 @@ def mix_audio(src, dst, target_samplerate=None, target_lufs=None, max_gain_db=24
 
     result = run_ffmpeg(args)
     if result.returncode != 0:
-        tail = "\n".join(result.stderr.strip().splitlines()[-4:])
+        _log_failure(f"ffmpeg prepare {src}", args, result)
+        tail = _process_tail(result)
         raise RuntimeError(f"ffmpeg failed while preparing \"{src}\":\n{tail}")
 
 def resolve_pointer_targets(ptrs, song, field):
@@ -595,6 +699,7 @@ def convertSong(file, stream, settings, song, default=None):
     sx_input = source_path
     try:
         if needs_prep:
+            validate_ffmpeg()
             mix_audio(source_path, temp_pre, target_samplerate, target_lufs)
             sx_input = temp_pre
 

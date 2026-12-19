@@ -119,6 +119,20 @@ def hidden_process_kwargs() -> dict[str, Any]:
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
 
 
+def log_dir() -> Path:
+    return cache_dir() / "logs"
+
+
+def append_log(name: str, text: str) -> Path | None:
+    try:
+        target = ensure_dir(log_dir()) / name
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(text)
+        return target
+    except OSError:
+        return None
+
+
 def _legacy_candidates(name: str) -> list[Path]:
     candidates: list[Path] = []
     for base in (Path.cwd(), APP_DIR):

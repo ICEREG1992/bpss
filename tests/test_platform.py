@@ -65,6 +65,15 @@ class PlatformTests(unittest.TestCase):
         ):
             self.assertEqual(Platform.hidden_process_kwargs(), {"creationflags": 0x08000000})
 
+    def test_append_log_writes_to_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"BPSS_CACHE_DIR": str(Path(tmp) / "cache")}, clear=False), mock.patch.object(
+                Platform, "is_windows", return_value=False
+            ):
+                target = Platform.append_log("process.log", "hello\n")
+                self.assertIsNotNone(target)
+                self.assertEqual(target.read_text(encoding="utf-8"), "hello\n")
+
     def test_wine_prefix_override(self):
         with tempfile.TemporaryDirectory() as tmp:
             prefix = Path(tmp) / "prefix"
