@@ -166,6 +166,95 @@ class WineToolsTests(unittest.TestCase):
                 WineTools._run_wineboot_command(str(script), {}, timeout=0.2)
             self.assertLess(time.monotonic() - start, 5)
 
+    def test_looks_like_pe_only_for_pe_binaries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pe = Path(tmp) / "sx.exe"
+            pe.write_bytes(make_pe(0x014C))
+            self.assertTrue(WineTools.looks_like_pe(pe))
+            script = Path(tmp) / "script.sh"
+            script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            self.assertFalse(WineTools.looks_like_pe(script))
+            self.assertFalse(WineTools.looks_like_pe(Path(tmp) / "missing"))
+
+    def test_translate_path_windows_uses_winepath(self):
+        completed = mock.Mock(returncode=0, stdout="Z:\\home\\jules\\song.wav\n", stderr="")
+        with mock.patch.object(WineTools.subprocess, "run", return_value=completed) as run:
+            result = WineTools.translate_path_windows(
+                "/home/jules/song.wav", env={"WINEPREFIX": "/tmp/p"}, winepath="/usr/bin/winepath"
+            )
+        self.assertEqual(result, r"Z:\home\jules\song.wav")
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/winepath", "-w", "/home/jules/song.wav"])
+        self.assertEqual(run.call_args.kwargs["env"], {"WINEPREFIX": "/tmp/p"})
+
+        with mock.patch.object(WineTools.shutil, "which", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "winepath was not found"):
+                WineTools.translate_path_windows("/home/jules/song.wav")
+
+        with mock.patch.object(
+            WineTools.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="wine error")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "winepath failed"):
+                WineTools.translate_path_windows("/x", winepath="/usr/bin/winepath")
+
+    def test_prepare_sx_invocation_without_staging(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "song.wav"
+            source.write_bytes(b"audio")
+            output = base / "out"
+            with mock.patch.object(WineTools, "ensure_wine_prefix", return_value=base / "prefix"), mock.patch.object(
+                WineTools, "find_wine", return_value={"ok": True, "path": "/usr/bin/wine", "version": "wine-10", "error": None}
+            ), mock.patch.object(WineTools.shutil, "which", return_value="/usr/bin/winepath"), mock.patch.object(
+                WineTools,
+                "translate_path_windows",
+                side_effect=lambda path, env=None, winepath=None: f"Z:\\safe\\{Path(path).name}",
+            ):
+                prep = WineTools.prepare_sx_invocation(source, output)
+        self.assertFalse(prep["staged_input"])
+        self.assertFalse(prep["staged_output"])
+        self.assertEqual(prep["input_path"], str(source))
+        self.assertEqual(prep["input_windows"], r"Z:\safe\song.wav")
+        self.assertEqual(prep["output_base"], str(output))
+        self.assertEqual(prep["output_windows"], r"Z:\safe\out")
+        self.assertEqual(prep["cleanup"], [])
+        self.assertEqual(prep["wine"], "/usr/bin/wine")
+
+    def test_prepare_sx_invocation_stages_unsafe_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            source = base / "söng file.wav"
+            source.write_bytes(b"audio-bytes")
+            output = base / "out"
+            staging_cache = base / "cache"
+
+            def fake_translate(path, env=None, winepath=None):
+                text = str(path)
+                if text == str(source):
+                    return "Z:\\unsafe\\söng file.wav"
+                if "sx_stage" in text or "bpss-sx-stage" in text:
+                    if "in_" in Path(text).name:
+                        return r"Z:\safe\in_staged.wav"
+                    return r"Z:\safe\out_staged"
+                return "Z:\\" + "x" * 300
+
+            with mock.patch.dict(os.environ, {"BPSS_CACHE_DIR": str(staging_cache)}, clear=False), mock.patch.object(
+                WineTools, "ensure_wine_prefix", return_value=base / "prefix"
+            ), mock.patch.object(
+                WineTools, "find_wine", return_value={"ok": True, "path": "/usr/bin/wine", "version": "wine-10", "error": None}
+            ), mock.patch.object(WineTools.shutil, "which", return_value="/usr/bin/winepath"), mock.patch.object(
+                WineTools, "translate_path_windows", side_effect=fake_translate
+            ):
+                prep = WineTools.prepare_sx_invocation(source, output)
+                self.assertTrue(prep["staged_input"])
+                self.assertTrue(prep["staged_output"])
+                staged_input = Path(prep["cleanup"][0])
+                self.assertTrue(staged_input.is_file())
+                self.assertEqual(staged_input.read_bytes(), b"audio-bytes")
+                self.assertEqual(prep["input_windows"], r"Z:\safe\in_staged.wav")
+                self.assertEqual(prep["output_windows"], r"Z:\safe\out_staged")
+                self.assertNotEqual(prep["output_base"], str(output))
+                staged_input.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

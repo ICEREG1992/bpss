@@ -385,6 +385,59 @@ class ProcessingSubprocessTests(unittest.TestCase):
                         None,
                     )
 
+    def test_convert_song_uses_wine_for_pe_sx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_sx = base / "sx.exe"
+            fake_sx.write_bytes(b"MZ")
+            source = base / "song.wav"
+            source.write_bytes(b"not-real-audio")
+            env = {"BPSS_CACHE_DIR": str(base / "cache")}
+            staged_base = base / "stage" / "out_abc"
+            staged_base.parent.mkdir(parents=True)
+
+            def fake_run(command, is_cancelled=None, poll_interval=0.05, env=None):
+                self.assertEqual(command[0], "/usr/bin/wine")
+                self.assertEqual(command[1], str(fake_sx))
+                self.assertIn(r"Z:\safe\song.wav", command)
+                self.assertIn(r"-=Z:\safe\out_abc", command)
+                self.assertEqual(env["WINEPREFIX"], str(base / "prefix"))
+                (staged_base.parent / "out_abc.SNR").write_bytes(b"snr")
+                (staged_base.parent / "out_abc.SNS").write_bytes(b"sns")
+                return Processing.subprocess.CompletedProcess(command, 0, "", "")
+
+            prep = {
+                "prefix": str(base / "prefix"),
+                "wine": "/usr/bin/wine",
+                "env": {"WINEPREFIX": str(base / "prefix")},
+                "input_path": str(source),
+                "input_windows": r"Z:\safe\song.wav",
+                "staged_input": False,
+                "output_base": str(staged_base),
+                "output_canonical": str(base / "unused"),
+                "output_windows": r"Z:\safe\out_abc",
+                "staged_output": True,
+                "cleanup": [],
+            }
+            with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
+                Processing.WineTools, "looks_like_pe", return_value=True
+            ), mock.patch.object(
+                Processing.WineTools, "prepare_sx_invocation", return_value=prep
+            ), mock.patch.object(
+                Processing, "_run_cancellable", side_effect=fake_run
+            ):
+                Processing.convertSong(
+                    str(source),
+                    "TESTSTREAM",
+                    {"audio": str(fake_sx), "match": False, "normalize": False},
+                    "song",
+                    None,
+                )
+                work_dir = Processing.Platform.work_dir()
+                self.assertEqual((work_dir / "TESTSTREAM.snr").read_bytes(), b"snr")
+                self.assertEqual((work_dir / "TESTSTREAM.sns").read_bytes(), b"sns")
+            self.assertEqual(list(staged_base.parent.glob("out_abc.*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

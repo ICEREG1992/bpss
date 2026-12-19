@@ -18,6 +18,7 @@ from HexNavigator import HexNavigator
 from Helpers import resource_path, require_path_rules, hash_file, resolve_case_insensitive, resolve_soundtrack_source
 from PyQt5.QtCore import QThread
 import Platform
+import WineTools
 
 TARGET_LUFS_CLASSICAL = -6
 TARGET_LUFS = -4.5
@@ -63,7 +64,7 @@ def _terminate_process_tree(proc):
         pass
 
 
-def _run_cancellable(command, is_cancelled=None, poll_interval=0.05):
+def _run_cancellable(command, is_cancelled=None, poll_interval=0.05, env=None):
     kwargs = dict(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -71,6 +72,8 @@ def _run_cancellable(command, is_cancelled=None, poll_interval=0.05):
         encoding="utf-8",
         errors="replace",
     )
+    if env is not None:
+        kwargs["env"] = env
     kwargs.update(Platform.hidden_process_kwargs())
     if os.name == "posix":
         kwargs["start_new_session"] = True
@@ -888,12 +891,12 @@ def stream_temp_paths(stream):
 
 def _stream_output_candidates(base):
     base = Path(base)
-    work_dir = Platform.work_dir()
+    parent = base.parent
     stem = base.name.casefold()
     snr_files = []
     sns_files = []
-    if work_dir.is_dir():
-        for entry in work_dir.iterdir():
+    if parent.is_dir():
+        for entry in parent.iterdir():
             if not entry.is_file():
                 continue
             name = entry.name.casefold()
@@ -991,27 +994,51 @@ def convertSong(file, stream, settings, song, default=None, is_cancelled=None):
         shutil.copy2(cached_sns, temp_sns)
         return
     sx_input = source_path
+    output_base = base_path
+    cleanup_paths = []
+    staged_output = False
     try:
         if needs_prep:
             validate_ffmpeg()
             mix_audio(source_path, temp_pre, target_samplerate, target_lufs, is_cancelled=is_cancelled)
             sx_input = temp_pre
 
-        command = [
-            sx_path,
+        use_wine = (not Platform.is_windows()) and WineTools.looks_like_pe(sx_path)
+        if use_wine:
+            prep = WineTools.prepare_sx_invocation(sx_input, temp_path)
+            output_base = Path(prep["output_base"])
+            cleanup_paths = list(prep.get("cleanup", []))
+            staged_output = bool(prep.get("staged_output"))
+            if staged_output:
+                cleanup_stream_outputs(output_base)
+            input_arg = prep["input_windows"]
+            output_arg = prep["output_windows"]
+            cmd = [prep["wine"], sx_path]
+            env = prep["env"]
+        else:
+            input_arg = sx_input
+            output_arg = temp_path
+            cmd = [sx_path]
+            env = None
+
+        command = cmd + [
             '-sndplayer',
             '-ealayer3_int',
             '-vbr100',
             '-playlocstream',
-            sx_input,
-            f"-={temp_path}",
+            input_arg,
+            f"-={output_arg}",
         ]
-        result = _run_cancellable(command, is_cancelled=is_cancelled)
+        result = _run_cancellable(command, is_cancelled=is_cancelled, env=env)
         if result.returncode != 0:
             _log_failure("sx convert", command, result)
             raise RuntimeError(
                 f"sx failed with exit code {result.returncode} while converting \"{os.path.basename(source_path)}\"."
             )
+    except BaseException:
+        if staged_output:
+            cleanup_stream_outputs(output_base)
+        raise
     finally:
         if os.path.exists(temp_pre):
             try:
@@ -1019,19 +1046,28 @@ def convertSong(file, stream, settings, song, default=None, is_cancelled=None):
                 os.remove(temp_pre)
             except OSError:
                 pass
+        for cleanup_path in cleanup_paths:
+            try:
+                Path(cleanup_path).unlink(missing_ok=True)
+            except OSError:
+                pass
 
     if not os.path.exists(temp_snr) or not os.path.exists(temp_sns):
         try:
-            actual_snr, actual_sns = find_sx_outputs(base_path)
+            actual_snr, actual_sns = find_sx_outputs(output_base)
             if actual_snr != temp_snr_path:
-                os.replace(actual_snr, temp_snr_path)
+                shutil.move(str(actual_snr), str(temp_snr_path))
             if actual_sns != temp_sns_path:
-                os.replace(actual_sns, temp_sns_path)
+                shutil.move(str(actual_sns), str(temp_sns_path))
         except RuntimeError as exc:
+            if staged_output:
+                cleanup_stream_outputs(output_base)
             raise RuntimeError(
                 f"sx did not produce expected output for \"{os.path.basename(source_path)}\": {exc}. "
                 "Try a shorter path or placing the file in a directory without any special characters."
             ) from None
+    if staged_output:
+        cleanup_stream_outputs(output_base)
 
     if not os.path.exists(temp_snr) or not os.path.exists(temp_sns):
         raise RuntimeError(
