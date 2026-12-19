@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -279,6 +280,110 @@ class ProcessingSubprocessTests(unittest.TestCase):
             Processing._raise_partial(OSError("boom"), ["/game/SOUND/BURNOUTGLOBALDATA.BIN"])
         with self.assertRaisesRegex(OSError, "boom"):
             Processing._raise_partial(OSError("boom"), [])
+
+    @unittest.skipUnless(os.name == "posix", "process-group test is POSIX-specific")
+    def test_run_cancellable_terminates_process_group_on_cancel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            script = base / "hang.sh"
+            script.write_text(
+                "#!/usr/bin/env bash\n"
+                "echo $$ > \"$1\"\n"
+                "sleep 30\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o755)
+            pidfile = base / "pid"
+            start = time.monotonic()
+
+            def cancelled():
+                if not pidfile.exists():
+                    return False
+                text = pidfile.read_text(encoding="utf-8").strip()
+                return text.isdigit()
+
+            with self.assertRaises(Processing.ConversionCancelled):
+                Processing._run_cancellable(
+                    [str(script), str(pidfile)], is_cancelled=cancelled, poll_interval=0.02
+                )
+            self.assertLess(time.monotonic() - start, 5)
+            pid = int(pidfile.read_text(encoding="utf-8").strip())
+            deadline = time.monotonic() + 2
+            alive = True
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                time.sleep(0.05)
+            self.assertFalse(alive, f"child process {pid} was not terminated")
+
+    @unittest.skipUnless(os.name == "posix", "process-group test is POSIX-specific")
+    def test_convert_song_cancellation_terminates_hanging_sx(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            pidfile = base / "sx.pid"
+            fake_sx = base / "fake_sx.sh"
+            fake_sx.write_text(
+                "#!/usr/bin/env bash\n"
+                "echo $$ > \"$FAKE_SX_PIDFILE\"\n"
+                "sleep 30\n",
+                encoding="utf-8",
+            )
+            fake_sx.chmod(0o755)
+            source = base / "song.wav"
+            source.write_bytes(b"not-real-audio")
+            env = {
+                "BPSS_CACHE_DIR": str(base / "cache"),
+                "FAKE_SX_PIDFILE": str(pidfile),
+            }
+
+            def cancelled():
+                if not pidfile.exists():
+                    return False
+                return pidfile.read_text(encoding="utf-8").strip().isdigit()
+
+            with mock.patch.dict(os.environ, env, clear=False):
+                with self.assertRaises(Processing.ConversionCancelled):
+                    Processing.convertSong(
+                        str(source),
+                        "TESTSTREAM",
+                        {"audio": str(fake_sx), "match": False, "normalize": False},
+                        "song",
+                        None,
+                        is_cancelled=cancelled,
+                    )
+            pid = int(pidfile.read_text(encoding="utf-8").strip())
+            deadline = time.monotonic() + 2
+            alive = True
+            while time.monotonic() < deadline:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    alive = False
+                    break
+                time.sleep(0.05)
+            self.assertFalse(alive, f"sx process {pid} was not terminated")
+
+    def test_convert_song_failing_stub_raises_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_sx = base / "fail_sx.sh"
+            fake_sx.write_text("#!/usr/bin/env bash\necho bad >&2\nexit 7\n", encoding="utf-8")
+            fake_sx.chmod(0o755)
+            source = base / "song.wav"
+            source.write_bytes(b"not-real-audio")
+            env = {"BPSS_CACHE_DIR": str(base / "cache")}
+            with mock.patch.dict(os.environ, env, clear=False):
+                with self.assertRaisesRegex(RuntimeError, "sx failed with exit code 7"):
+                    Processing.convertSong(
+                        str(source),
+                        "TESTSTREAM",
+                        {"audio": str(fake_sx), "match": False, "normalize": False},
+                        "song",
+                        None,
+                    )
 
 
 if __name__ == "__main__":

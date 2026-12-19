@@ -9,6 +9,7 @@ import zipfile
 import hashlib
 import datetime
 import errno
+import signal
 import tempfile
 from pathlib import Path
 import mutagen
@@ -22,6 +23,88 @@ TARGET_LUFS_CLASSICAL = -6
 TARGET_LUFS = -4.5
 REQUIRED_FFMPEG_FILTERS = ("loudnorm", "alimiter", "asoftclip")
 _FFMPEG_VALIDATED: set[str] = set()
+
+
+class ConversionCancelled(Exception):
+    pass
+
+
+def _terminate_process_tree(proc):
+    if proc.poll() is not None:
+        return
+    try:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            try:
+                proc.wait(timeout=2)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            try:
+                proc.terminate()
+                proc.wait(timeout=2)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            proc.kill()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+    except OSError:
+        pass
+
+
+def _run_cancellable(command, is_cancelled=None, poll_interval=0.05):
+    kwargs = dict(
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    kwargs.update(Platform.hidden_process_kwargs())
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
+    else:
+        kwargs["creationflags"] = kwargs.get("creationflags", 0) | getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+        )
+    proc = subprocess.Popen(list(command), **kwargs)
+    stdout = ""
+    stderr = ""
+    try:
+        while True:
+            if is_cancelled and is_cancelled():
+                _terminate_process_tree(proc)
+                raise ConversionCancelled("Conversion canceled")
+            try:
+                stdout, stderr = proc.communicate(timeout=poll_interval)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    except ConversionCancelled:
+        try:
+            proc.communicate(timeout=1)
+        except Exception:
+            pass
+        raise
+    except Exception:
+        if proc.poll() is None:
+            _terminate_process_tree(proc)
+        raise
+    finally:
+        if proc.poll() is None:
+            _terminate_process_tree(proc)
+    return subprocess.CompletedProcess(list(command), proc.returncode, stdout or "", stderr or "")
 
 
 def _process_tail(result, max_chars=1200):
@@ -129,10 +212,13 @@ def run_external(command, action):
     return result
 
 
-def run_ffmpeg(args, ffmpeg_exe=None):
+def run_ffmpeg(args, ffmpeg_exe=None, is_cancelled=None):
     ffmpeg = ffmpeg_exe or resolve_ffmpeg()
+    command = [ffmpeg, "-hide_banner", "-nostdin", *args]
+    if is_cancelled is not None:
+        return _run_cancellable(command, is_cancelled=is_cancelled)
     return subprocess.run(
-        [ffmpeg, "-hide_banner", "-nostdin", *args],
+        command,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -148,12 +234,12 @@ def get_samplerate(path):
     except Exception:
         return None
 
-def measure_loudness(path):
+def measure_loudness(path, is_cancelled=None):
     result = run_ffmpeg([
         "-i", path, "-vn",
         "-af", "loudnorm=I=-14:TP=-1:LRA=11:print_format=json",
         "-f", "null", "-",
-    ])
+    ], is_cancelled=is_cancelled)
     match = re.search(r"\{[^{}]*\"input_i\"[^{}]*\}", result.stderr, re.S)
     if not match:
         return None
@@ -170,12 +256,12 @@ def measure_loudness(path):
     except (KeyError, ValueError):
         return None
 
-def mix_audio(src, dst, target_samplerate=None, target_lufs=None, max_gain_db=24.0):
+def mix_audio(src, dst, target_samplerate=None, target_lufs=None, max_gain_db=24.0, is_cancelled=None):
     filters = []
     if target_samplerate:
         filters.append(f"aresample={int(target_samplerate)}")
     if target_lufs is not None:
-        loud = measure_loudness(src)
+        loud = measure_loudness(src, is_cancelled=is_cancelled)
         if loud is not None:
             pre_gain = max(-max_gain_db, min(max_gain_db, -12 - loud["integrated"]))
             drive = target_lufs + 12  # 7.5 dB for -4.5, 6 dB for -6
@@ -192,7 +278,7 @@ def mix_audio(src, dst, target_samplerate=None, target_lufs=None, max_gain_db=24
         args += ["-ar", str(int(target_samplerate))]
     args += ["-c:a", "pcm_s16le", dst]
 
-    result = run_ffmpeg(args)
+    result = run_ffmpeg(args, is_cancelled=is_cancelled)
     if result.returncode != 0:
         _log_failure(f"ffmpeg prepare {src}", args, result)
         tail = _process_tail(result)
@@ -645,9 +731,18 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
 
         if set_progress: set_progress(45, f"Converting audio with {workers} threads...")
 
+        cancel_check = thread.isInterruptionRequested
         with ThreadPoolExecutor(max_workers=workers) as executor:
             future_to_song = {
-                executor.submit(convertSong, s[0], s[1], settings, s[2], data[s[2]]): s
+                executor.submit(
+                    convertSong,
+                    s[0],
+                    s[1],
+                    settings,
+                    s[2],
+                    data[s[2]],
+                    is_cancelled=cancel_check,
+                ): s
                 for s in to_convert
             }
             converted = 0
@@ -656,7 +751,13 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
                     if set_progress: set_progress(100, "Apply action canceled. Changes may be partially applied.")
                     return
                 s = future_to_song[future]
-                future.result()
+                try:
+                    future.result()
+                except ConversionCancelled:
+                    if set_progress: set_progress(100, "Apply action canceled. Changes may be partially applied.")
+                    return
+                except Exception as exc:
+                    _raise_partial(exc, changed_files)
                 converted += 1
                 if set_progress:
                     set_progress(min(94, int((step * converted) + 45)), f"Converted \"{st[s[2]]['strings']['title']}\"...")
@@ -850,7 +951,9 @@ def _cache_copy(src, dst):
         return False
 
 
-def convertSong(file, stream, settings, song, default=None):
+def convertSong(file, stream, settings, song, default=None, is_cancelled=None):
+    if is_cancelled and is_cancelled():
+        raise ConversionCancelled("Conversion canceled")
     source_path = require_path_rules(os.path.abspath(file), "Source file")
     work_dir = Platform.work_dir()
     base_path, temp_snr_path, temp_sns_path = stream_temp_paths(stream)
@@ -891,14 +994,21 @@ def convertSong(file, stream, settings, song, default=None):
     try:
         if needs_prep:
             validate_ffmpeg()
-            mix_audio(source_path, temp_pre, target_samplerate, target_lufs)
+            mix_audio(source_path, temp_pre, target_samplerate, target_lufs, is_cancelled=is_cancelled)
             sx_input = temp_pre
 
-        result = subprocess.run(
-            [sx_path, '-sndplayer', '-ealayer3_int', '-vbr100', '-playlocstream', sx_input, f"-={temp_path}"],
-            **Platform.hidden_process_kwargs()
-        )
+        command = [
+            sx_path,
+            '-sndplayer',
+            '-ealayer3_int',
+            '-vbr100',
+            '-playlocstream',
+            sx_input,
+            f"-={temp_path}",
+        ]
+        result = _run_cancellable(command, is_cancelled=is_cancelled)
         if result.returncode != 0:
+            _log_failure("sx convert", command, result)
             raise RuntimeError(
                 f"sx failed with exit code {result.returncode} while converting \"{os.path.basename(source_path)}\"."
             )
