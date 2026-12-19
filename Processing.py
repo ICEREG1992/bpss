@@ -610,6 +610,26 @@ def _raise_partial(exc, changed_files):
     raise exc
 
 
+def conversion_workers(settings, stream_names):
+    count = len(stream_names)
+    if count <= 0:
+        return 1
+    if len(set(stream_names)) != count:
+        return 1
+    override = (settings or {}).get("workers")
+    if override is not None:
+        try:
+            wanted = int(override)
+        except (TypeError, ValueError):
+            wanted = 0
+        if wanted > 0:
+            return min(wanted, count)
+    use_wine = (not Platform.is_windows()) and WineTools.looks_like_pe((settings or {}).get("audio", ""))
+    if use_wine:
+        return min(2, count)
+    return min(max(1, (os.cpu_count() or 1) - 2), count)
+
+
 def write_pointers(settings, soundtrack, pointers, set_progress=None):
     if not soundtrack:
         if set_progress: set_progress(100, "Nothing to apply.")
@@ -738,8 +758,7 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
     steps = len(to_convert) or 1
     step = (50 / steps)
     if to_convert:
-        workers = max(1, (os.cpu_count() or 1) - 2)
-        workers = min(workers, len(to_convert))
+        workers = conversion_workers(settings, [s[1] for s in to_convert])
 
         if set_progress: set_progress(45, f"Converting audio with {workers} threads...")
 

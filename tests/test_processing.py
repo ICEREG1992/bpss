@@ -281,6 +281,24 @@ class ProcessingSubprocessTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "boom"):
             Processing._raise_partial(OSError("boom"), [])
 
+    def test_conversion_workers_bounds_wine_and_honors_overrides(self):
+        streams = [f"STREAM{i}" for i in range(10)]
+        with mock.patch.object(Processing.Platform, "is_windows", return_value=False), mock.patch.object(
+            Processing.WineTools, "looks_like_pe", return_value=True
+        ):
+            self.assertEqual(Processing.conversion_workers({"audio": "/path/sx.exe"}, streams), 2)
+            self.assertEqual(Processing.conversion_workers({"audio": "/path/sx.exe", "workers": 5}, streams), 5)
+            self.assertEqual(Processing.conversion_workers({"audio": "/path/sx.exe", "workers": "bad"}, streams), 2)
+            self.assertEqual(Processing.conversion_workers({"audio": "/path/sx.exe"}, ["ONE"]), 1)
+            self.assertEqual(
+                Processing.conversion_workers({"audio": "/path/sx.exe"}, ["DUP", "DUP"]), 1
+            )
+        with mock.patch.object(Processing.Platform, "is_windows", return_value=False), mock.patch.object(
+            Processing.WineTools, "looks_like_pe", return_value=False
+        ), mock.patch.object(Processing.os, "cpu_count", return_value=8):
+            self.assertEqual(Processing.conversion_workers({"audio": "/path/sx.exe"}, streams), 6)
+            self.assertEqual(Processing.conversion_workers({"audio": "/path/sx.exe", "workers": 3}, streams), 3)
+
     @unittest.skipUnless(os.name == "posix", "process-group test is POSIX-specific")
     def test_run_cancellable_terminates_process_group_on_cancel(self):
         with tempfile.TemporaryDirectory() as tmp:

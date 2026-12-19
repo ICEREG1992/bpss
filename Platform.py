@@ -13,11 +13,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
 
 APP_DIR = Path(__file__).resolve().parent
+_LOG_LOCK = threading.Lock()
 
 
 def is_windows() -> bool:
@@ -127,8 +129,9 @@ def log_dir() -> Path:
 def append_log(name: str, text: str) -> Path | None:
     try:
         target = ensure_dir(log_dir()) / name
-        with open(target, "a", encoding="utf-8") as handle:
-            handle.write(text)
+        with _LOG_LOCK:
+            with open(target, "a", encoding="utf-8") as handle:
+                handle.write(text)
         return target
     except OSError:
         return None
