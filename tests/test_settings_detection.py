@@ -123,6 +123,22 @@ class SettingsDetectionTests(unittest.TestCase):
             self.assertFalse(invalid["ok"])
             self.assertIn("invalid json", invalid["error"].lower())
 
+    def test_clear_sx_cache_shows_xdg_path_and_removes_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_root = Path(tmp) / "cache"
+            cache_dir = cache_root / "sx_cache"
+            cache_dir.mkdir(parents=True)
+            (cache_dir / "cached.snr").write_bytes(b"data")
+            with mock.patch.dict(os.environ, {"BPSS_CACHE_DIR": str(cache_root)}, clear=False), mock.patch.object(
+                Settings.Platform, "is_windows", return_value=False
+            ), mock.patch.object(Settings.QMessageBox, "question", return_value=Settings.QMessageBox.Yes) as question, mock.patch.object(
+                Settings.QMessageBox, "information"
+            ) as information:
+                Settings.SettingsDialog.clear_sx_cache(object())
+            self.assertIn(str(cache_dir), question.call_args.args[2])
+            self.assertFalse(cache_dir.exists())
+            self.assertIn(str(cache_dir), information.call_args.args[2])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -402,7 +402,10 @@ class SettingsDialog(QDialog):
         result = QMessageBox.question(
             self,
             "Clear SX Cache",
-            "Are you sure you want to clear the SX conversion cache?\n\nThis will free disk space, but will cause subsequent apply operations to take longer (until the cache is rebuilt).\n\nThis action can not be undone!",
+            "Are you sure you want to clear the SX conversion cache?\n\n"
+            f"Location:\n{cache_dir}\n\n"
+            "This will free disk space, but will cause subsequent apply operations to take longer "
+            "(until the cache is rebuilt).\n\nThis action can not be undone!",
             QMessageBox.Yes | QMessageBox.Cancel,
             QMessageBox.Cancel
         )
@@ -410,13 +413,29 @@ class SettingsDialog(QDialog):
             return
 
         try:
-            if os.path.isdir(cache_dir):
+            if cache_dir.is_dir():
                 shutil.rmtree(cache_dir)
-                QMessageBox.information(self, "SX Cache Cleared", "SX conversion cache was cleared.")
+                QMessageBox.information(
+                    self,
+                    "SX Cache Cleared",
+                    f"SX conversion cache was cleared.\n\nPath:\n{cache_dir}",
+                )
             else:
-                QMessageBox.information(self, "SX Cache", "No SX cache folder was found.")
+                QMessageBox.information(
+                    self,
+                    "SX Cache",
+                    f"No SX cache folder was found.\n\nPath:\n{cache_dir}",
+                )
         except Exception as e:
-            QMessageBox.critical(self, "Clear Cache Failed", f"Could not clear SX cache.\n\nReason: {e}")
+            if isinstance(e, OSError):
+                detail, _ = Platform.describe_os_error(e, "Clear Cache")
+            else:
+                detail = str(e)
+            QMessageBox.critical(
+                self,
+                "Clear Cache Failed",
+                f"Could not clear SX cache.\n\nPath:\n{cache_dir}\n\n{detail}",
+            )
 
     def save_and_accept(self):
         # (key, label shown to the user, normalized value, check that the path really exists)

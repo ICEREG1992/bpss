@@ -697,11 +697,11 @@ class SoundtrackViewer(QMainWindow):
                 json.dump(out, file, indent=2)
             return True
         except OSError as e:
-            reason = e.strerror if e.strerror else str(e)
+            detail, _ = Platform.describe_os_error(e, "Save")
             QMessageBox.critical(
                 self,
                 "Save Failed",
-                f"Could not save soundtrack changes.\n\nPath:\n{output_path}\n\nReason: {reason}",
+                f"Could not save soundtrack changes.\n\nPath:\n{output_path}\n\n{detail}",
             )
         except Exception as e:
             QMessageBox.critical(
