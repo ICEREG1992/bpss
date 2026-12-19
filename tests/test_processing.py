@@ -224,6 +224,62 @@ class ProcessingSubprocessTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Windows absolute-path"):
                     Processing.export_files({}, str(soundtrack), str(base / "export.zip"))
 
+    def test_preflight_apply_validates_game_files_and_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            game = base / "game"
+            sound = game / "SOUND"
+            streams = sound / "STREAMS"
+            streams.mkdir(parents=True)
+            (sound / "BURNOUTGLOBALDATA.BIN").write_bytes(b"bin")
+            (streams / "STREAMHEADERS.BUNDLE").write_bytes(b"headers")
+            (streams / "TEST.SNS").write_bytes(b"sns")
+            yap = base / "YAP"
+            yap.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            yap.chmod(0o755)
+            source = base / "song.wav"
+            source.write_bytes(b"audio")
+            settings = {"game": str(game), "yap": str(yap)}
+            st = {
+                "song1": {
+                    "strings": {"title": "Song", "stream": "test"},
+                    "source": str(source),
+                }
+            }
+            info = Processing.preflight_apply(settings, st)
+            self.assertEqual(info["bin_loc"], sound / "BURNOUTGLOBALDATA.BIN")
+            self.assertEqual(info["headers_loc"], streams / "STREAMHEADERS.BUNDLE")
+            self.assertEqual(info["sources"]["song1"], source)
+            self.assertEqual(info["sns_files"]["song1"], streams / "TEST.SNS")
+
+            st["song1"]["source"] = str(base / "missing.wav")
+            with self.assertRaises(FileNotFoundError):
+                Processing.preflight_apply(settings, st)
+
+            st["song1"]["source"] = r"C:\Music\song.wav"
+            with mock.patch.object(Processing.Platform, "is_windows", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "Windows absolute-path"):
+                    Processing.preflight_apply(settings, st)
+
+    def test_write_pointers_preflight_runs_before_external_tools(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            soundtrack = base / "mix.soundtrack"
+            soundtrack.write_text("{}", encoding="utf-8")
+            pointers = base / "pointers.json"
+            pointers.write_text("{}", encoding="utf-8")
+            settings = {"game": str(base / "missing-game"), "yap": ""}
+            with mock.patch.object(Processing, "run_external") as run_external:
+                with self.assertRaises(FileNotFoundError):
+                    Processing.write_pointers(settings, str(soundtrack), str(pointers))
+                run_external.assert_not_called()
+
+    def test_raise_partial_reports_modified_files(self):
+        with self.assertRaisesRegex(RuntimeError, "Already modified game files"):
+            Processing._raise_partial(OSError("boom"), ["/game/SOUND/BURNOUTGLOBALDATA.BIN"])
+        with self.assertRaisesRegex(OSError, "boom"):
+            Processing._raise_partial(OSError("boom"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

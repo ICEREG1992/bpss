@@ -1096,17 +1096,10 @@ class SoundtrackViewer(QMainWindow):
     
     def handle_worker_exception(self, type, e):
         if isinstance(e, OSError):
-            path_hint = f"\nPath: {e.filename}" if e.filename else ""
-            msg = f"{type} Error: {e.strerror or str(e)}{path_hint}"
+            msg, show_path_tip = Platform.describe_os_error(e, type)
         else:
             msg = f"{type} Error: {e}"
-
-        show_path_tip = True
-        if isinstance(e, OSError):
-            error_text = (e.strerror or str(e) or "").lower()
-            winerror = getattr(e, "winerror", None)
-            if winerror in (32, 33) or "being used by another process" in error_text:
-                show_path_tip = False
+            show_path_tip = True
 
         if show_path_tip:
             msg += (
@@ -1151,6 +1144,12 @@ class SoundtrackViewer(QMainWindow):
             if source:
                 if not self.validate_file(source, r):
                     return
+
+        if not self.confirm_action(
+            "Apply Soundtrack",
+            "Please make sure Burnout Paradise is closed before applying changes.\n\nContinue?",
+        ):
+            return
         
         self.thread = QThread()
         pointer_path = str(Platform.pointer_cache_path(str(self.get_ptrs_hash())))

@@ -8,6 +8,7 @@ import subprocess
 import zipfile
 import hashlib
 import datetime
+import errno
 import tempfile
 from pathlib import Path
 import mutagen
@@ -427,6 +428,90 @@ def load_pointers(settings, filename, set_progress=None):
     if set_progress: set_progress(100, "Done!")
 
 
+def _require_readable_file(path, label):
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(errno.ENOENT, f"{label} was not found", str(path))
+    if not os.access(path, os.R_OK):
+        raise PermissionError(errno.EACCES, f"{label} is not readable", str(path))
+    return path
+
+
+def _require_writable_file(path, label):
+    path = _require_readable_file(path, label)
+    if not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, f"{label} is not writable", str(path))
+    return path
+
+
+def _require_writable_dir(path, label):
+    path = Path(path)
+    if not path.is_dir():
+        raise FileNotFoundError(errno.ENOENT, f"{label} directory was not found", str(path))
+    if not os.access(path, os.W_OK | os.X_OK):
+        raise PermissionError(errno.EACCES, f"{label} directory is not writable", str(path))
+    return path
+
+
+def preflight_apply(settings, st):
+    """Validate all game paths and source files before mutating anything."""
+    game = (settings.get("game") or "").strip()
+    if not game or not os.path.isdir(game):
+        raise FileNotFoundError(errno.ENOENT, "Burnout Paradise installation folder was not found", str(game))
+    yap = settings.get("yap") or ""
+    if not yap or not os.path.isfile(yap) or not os.access(yap, os.X_OK):
+        raise FileNotFoundError(errno.ENOENT, "YAP executable was not found or is not executable", str(yap))
+
+    game_dir = Path(game)
+    sound_dir = resolve_case_insensitive(game_dir / "SOUND")
+    stream_dir = resolve_case_insensitive(sound_dir / "STREAMS")
+    _require_writable_dir(sound_dir, "Game SOUND")
+    _require_writable_dir(stream_dir, "Game STREAMS")
+
+    bin_loc = resolve_case_insensitive(sound_dir / "BURNOUTGLOBALDATA.BIN")
+    headers_loc = resolve_case_insensitive(stream_dir / "STREAMHEADERS.BUNDLE")
+    _require_writable_file(bin_loc, "Game database (BURNOUTGLOBALDATA.BIN)")
+    _require_writable_file(headers_loc, "Stream headers bundle (STREAMHEADERS.BUNDLE)")
+
+    sources = {}
+    sns_files = {}
+    for song, entry in st.items():
+        raw_source = entry.get("zip") or entry.get("source")
+        if not raw_source:
+            continue
+        strings = entry.get("strings") or {}
+        title = strings.get("title", song)
+        try:
+            source = resolve_soundtrack_source(raw_source)
+        except ValueError as exc:
+            raise RuntimeError(f"Song \"{title}\": {exc}") from None
+        _require_readable_file(source, f"Source audio for {title}")
+        sources[song] = source
+        stream_name = str(strings.get("stream", "")).upper()
+        if not stream_name:
+            raise RuntimeError(f"Song \"{title}\" has a source file but no stream name.")
+        sns_path = resolve_case_insensitive(stream_dir / f"{stream_name}.SNS")
+        _require_writable_file(sns_path, f"Game stream {stream_name}.SNS")
+        sns_files[song] = sns_path
+
+    return {
+        "bin_loc": bin_loc,
+        "headers_loc": headers_loc,
+        "sources": sources,
+        "sns_files": sns_files,
+    }
+
+
+def _raise_partial(exc, changed_files):
+    if changed_files:
+        raise RuntimeError(
+            f"{exc}\n\nAlready modified game files:\n"
+            + "\n".join(changed_files)
+            + "\n\nBackup files (.old) were created where applicable; use Unapply/Reset to restore them."
+        ) from exc
+    raise exc
+
+
 def write_pointers(settings, soundtrack, pointers, set_progress=None):
     if not soundtrack:
         if set_progress: set_progress(100, "Nothing to apply.")
@@ -447,8 +532,11 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
 
     if set_progress: set_progress(3, "Locating string data...")
 
-    # get some paths
-    binLoc = resolve_case_insensitive(os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN'))
+    preflight = preflight_apply(settings, st)
+    binLoc = preflight["bin_loc"]
+    headersLoc = preflight["headers_loc"]
+    preflight_sources = preflight["sources"]
+    preflight_sns = preflight["sns_files"]
     tempLoc = Platform.work_dir() / 'globaldata'
 
     # get fresh strings vault
@@ -504,12 +592,8 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
                         navigator.write_bytes((loc - offset).to_bytes(4, 'little'))
                         written_pointers.append(x)
         # add to conversion queue
-        raw_source = st[s].get("zip") or st[s]["source"]
-        if raw_source:
-            try:
-                resolved_source = resolve_soundtrack_source(raw_source)
-            except ValueError as exc:
-                raise RuntimeError(f"Song \"{st[s]['strings']['title']}\": {exc}") from None
+        resolved_source = preflight_sources.get(s)
+        if resolved_source:
             to_convert.append([str(resolved_source), st[s]["strings"]["stream"].upper(), s])
         count += 1
 
@@ -533,21 +617,22 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
 
     if set_progress: set_progress(35, "Packing bin...")
 
+    changed_files = []
     # first turn the bin into bin.old if one doesn't exist already
     backupLoc = resolve_case_insensitive(Path(str(binLoc) + '.old'), allow_missing_leaf=True)
-    if not os.path.exists(backupLoc):
-        shutil.move(binLoc, backupLoc)
-
-    # create at the location of the bin
-    run_external([settings["yap"], 'c', str(tempLoc), str(binLoc)], "YAP pack (global data)")
+    try:
+        if not os.path.exists(backupLoc):
+            shutil.move(binLoc, backupLoc)
+        changed_files.append(f"{binLoc} (backup: {backupLoc})")
+        # create at the location of the bin
+        run_external([settings["yap"], 'c', str(tempLoc), str(binLoc)], "YAP pack (global data)")
+    except Exception as exc:
+        _raise_partial(exc, changed_files)
 
     if set_progress: set_progress(40, "Unpacking stream headers...")
 
     # now that the song strings are written, let's convert the songs and update stream headers
     # start by unpacking streamheaders
-    headersLoc = resolve_case_insensitive(
-        os.path.join(settings["game"], "SOUND", "STREAMS", "STREAMHEADERS.BUNDLE")
-    )
     tempLoc = Platform.work_dir() / "streamheaders"
     shutil.rmtree(tempLoc, ignore_errors=True)
     run_external([settings["yap"], 'e', str(headersLoc), str(tempLoc)], "YAP extract (stream headers)")
@@ -581,45 +666,52 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
         if thread.isInterruptionRequested():
             if set_progress: set_progress(100, "Apply action canceled. Changes may be partially applied.")
             return
-        if set_progress: set_progress(int((step * count) + 45), f"Updating \"{st[s[2]]['strings']['title']}\"...")
-        # get the .snr file, then write those contents at 0x10 of the corresponding data file
-        snr_path = stream_temp_paths(s[1])[1]
-        dat_path = resolve_case_insensitive(
-            Path(tempLoc) / "GenericRwacWaveContent" / (data[s[2]]["id"].upper() + ".dat")
-        )
-        # get snr data
-        with open(snr_path, 'rb') as f:
-            snr_data = f.read()
-        dat_navigator = HexNavigator(dat_path)
-        dat_navigator.seek(0x10)
-        # write new length
-        dat_navigator.write_bytes(snr_data)
-        dat_navigator.close()
-        
-        # write original .sns to .old
-        temp_sns_path = stream_temp_paths(s[1])[2]
-        sns_path = resolve_case_insensitive(
-            os.path.join(settings["game"], "SOUND", "STREAMS", s[1].upper() + ".SNS")
-        )
-        backupSns = resolve_case_insensitive(Path(str(sns_path) + ".old"), allow_missing_leaf=True)
-        if not os.path.exists(backupSns):
-            shutil.move(sns_path, backupSns)
-        # now slap the file into STREAMS
-        shutil.copy(temp_sns_path, sns_path)
-        
+        try:
+            if set_progress: set_progress(int((step * count) + 45), f"Updating \"{st[s[2]]['strings']['title']}\"...")
+            # get the .snr file, then write those contents at 0x10 of the corresponding data file
+            snr_path = stream_temp_paths(s[1])[1]
+            dat_path = resolve_case_insensitive(
+                Path(tempLoc) / "GenericRwacWaveContent" / (data[s[2]]["id"].upper() + ".dat")
+            )
+            # get snr data
+            with open(snr_path, 'rb') as f:
+                snr_data = f.read()
+            dat_navigator = HexNavigator(dat_path)
+            dat_navigator.seek(0x10)
+            # write new length
+            dat_navigator.write_bytes(snr_data)
+            dat_navigator.close()
+
+            # write original .sns to .old
+            temp_sns_path = stream_temp_paths(s[1])[2]
+            sns_path = preflight_sns[s[2]]
+            backupSns = resolve_case_insensitive(Path(str(sns_path) + ".old"), allow_missing_leaf=True)
+            if not os.path.exists(backupSns):
+                shutil.move(sns_path, backupSns)
+            changed_files.append(f"{sns_path} (backup: {backupSns})")
+            # now slap the file into STREAMS
+            shutil.copy(temp_sns_path, sns_path)
+        except Exception as exc:
+            _raise_partial(exc, changed_files)
         count += 1
     # write original streamheaders to .old
     # repack streamheaders
     if set_progress: set_progress(95, "Packing stream headers...")
 
     backupHeaders = resolve_case_insensitive(Path(str(headersLoc) + ".old"), allow_missing_leaf=True)
-    if not os.path.exists(backupHeaders):
-        shutil.move(headersLoc, backupHeaders)
-    run_external([settings["yap"], 'c', str(tempLoc), str(headersLoc)], "YAP pack (stream headers)")
+    try:
+        if not os.path.exists(backupHeaders):
+            shutil.move(headersLoc, backupHeaders)
+        changed_files.append(f"{headersLoc} (backup: {backupHeaders})")
+        run_external([settings["yap"], 'c', str(tempLoc), str(headersLoc)], "YAP pack (stream headers)")
+    except Exception as exc:
+        _raise_partial(exc, changed_files)
 
     # save edits to st too
-    with open(soundtrack, 'w', encoding='utf-8') as f:
-        json.dump(st, f, indent=4, ensure_ascii=False)
+    try:
+        Platform.atomic_write_json(soundtrack, st, indent=4, ensure_ascii=False)
+    except Exception as exc:
+        _raise_partial(exc, changed_files)
 
     if set_progress: set_progress(100, "Done!")
 

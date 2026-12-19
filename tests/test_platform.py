@@ -74,6 +74,35 @@ class PlatformTests(unittest.TestCase):
                 self.assertIsNotNone(target)
                 self.assertEqual(target.read_text(encoding="utf-8"), "hello\n")
 
+    def test_describe_os_error_maps_posix_errors(self):
+        import errno
+
+        msg, show_tip = Platform.describe_os_error(
+            PermissionError(errno.EACCES, "Permission denied", "/game/SOUND"), "Apply", windows=False
+        )
+        self.assertIn("Permission denied", msg)
+        self.assertIn("Path: /game/SOUND", msg)
+        self.assertIn("close Burnout Paradise", msg)
+        self.assertFalse(show_tip)
+
+        msg, show_tip = Platform.describe_os_error(
+            OSError(errno.ENOSPC, "No space left on device", "/game/SOUND"), "Apply", windows=False
+        )
+        self.assertIn("Free some disk space", msg)
+        self.assertFalse(show_tip)
+
+        msg, show_tip = Platform.describe_os_error(
+            OSError(errno.EIO, "I/O error", "/game/SOUND"), "Apply", windows=False
+        )
+        self.assertIn("I/O error", msg)
+        self.assertTrue(show_tip)
+        self.assertNotIn("Free some disk space", msg)
+
+        msg, show_tip = Platform.describe_os_error(
+            OSError(errno.EACCES, "being used by another process", "/game/SOUND"), "Apply", windows=True
+        )
+        self.assertFalse(show_tip)
+
     def test_wine_prefix_override(self):
         with tempfile.TemporaryDirectory() as tmp:
             prefix = Path(tmp) / "prefix"

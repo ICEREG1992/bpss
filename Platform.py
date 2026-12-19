@@ -6,6 +6,7 @@ the original working-directory-relative layout is preserved.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -131,6 +132,42 @@ def append_log(name: str, text: str) -> Path | None:
         return target
     except OSError:
         return None
+
+
+POSIX_ERROR_HINTS = {
+    errno.EACCES: (
+        "Permission denied. Check that your user owns the game directory and its files, "
+        "close Burnout Paradise, and ensure the files are not read-only."
+    ),
+    errno.EPERM: "Operation not permitted. Check file ownership and permissions.",
+    errno.EROFS: "The target filesystem is read-only. Move the game or choose a writable location.",
+    errno.ENOSPC: "No space left on device. Free some disk space and try again.",
+    errno.EBUSY: "A file is busy. Close Burnout Paradise (and any tools using the game files) and retry.",
+    errno.ENOENT: "A required file or directory was not found. Check the configured game directory.",
+    errno.ENAMETOOLONG: "The path is too long. Move the file to a shorter path.",
+}
+
+
+def describe_os_error(error: OSError, action: str, *, windows: bool | None = None) -> tuple[str, bool]:
+    """Return an actionable error message and whether to show the filename tip."""
+    err_no = getattr(error, "errno", None)
+    detail = error.strerror or str(error) or "Unknown error"
+    filename = getattr(error, "filename", None)
+    path_hint = f"\nPath: {filename}" if filename else ""
+    msg = f"{action} Error: {detail}{path_hint}"
+    show_path_tip = True
+    use_windows = is_windows() if windows is None else windows
+    if use_windows:
+        winerror = getattr(error, "winerror", None)
+        if winerror in (32, 33) or "being used by another process" in detail.lower():
+            show_path_tip = False
+    else:
+        hint = POSIX_ERROR_HINTS.get(err_no)
+        if hint:
+            msg += f"\n\n{hint}"
+        if err_no in {errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOSPC, errno.EBUSY}:
+            show_path_tip = False
+    return msg, show_path_tip
 
 
 def _legacy_candidates(name: str) -> list[Path]:
