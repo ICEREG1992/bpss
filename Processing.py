@@ -8,10 +8,11 @@ import subprocess
 import zipfile
 import hashlib
 import datetime
+from pathlib import Path
 import mutagen
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from HexNavigator import HexNavigator
-from Helpers import resource_path, require_path_rules, hash_file
+from Helpers import resource_path, require_path_rules, hash_file, resolve_case_insensitive
 from PyQt5.QtCore import QThread
 import Platform
 
@@ -246,10 +247,10 @@ def load_pointers(settings, filename, set_progress=None):
 
     # Extract data vault
     if "game" in settings.keys() and os.path.isdir(settings["game"]):
-        binLoc = os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN')
+        binLoc = resolve_case_insensitive(os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN'))
         tempLoc = Platform.work_dir() / 'globaldata'
         shutil.rmtree(tempLoc, ignore_errors=True)
-        run_external([settings["yap"], 'e', binLoc, str(tempLoc)], "YAP extract (global data)")
+        run_external([settings["yap"], 'e', str(binLoc), str(tempLoc)], "YAP extract (global data)")
     else:
         print("Failing out")
         if set_progress: set_progress(100, "Failed to find Burnout Paradise installation!")
@@ -258,7 +259,10 @@ def load_pointers(settings, filename, set_progress=None):
     if set_progress: set_progress(10, "Navigating string data...")
 
     # Create a navigator
-    vaultLoc = os.path.join(tempLoc, 'AttribSysVault')
+    try:
+        vaultLoc = resolve_case_insensitive(Path(tempLoc) / 'AttribSysVault')
+    except FileNotFoundError:
+        vaultLoc = Path(tempLoc) / 'AttribSysVault'
     vault_file = get_first_file(vaultLoc)
     if not vault_file:
         raise RuntimeError("YAP extract completed, but no AttribSysVault file was found.")
@@ -443,15 +447,18 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
     if set_progress: set_progress(3, "Locating string data...")
 
     # get some paths
-    binLoc = os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN')
+    binLoc = resolve_case_insensitive(os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN'))
     tempLoc = Platform.work_dir() / 'globaldata'
 
     # get fresh strings vault
     shutil.rmtree(tempLoc, ignore_errors=True)
-    run_external([settings["yap"], 'e', binLoc, str(tempLoc)], "YAP extract (global data)")
+    run_external([settings["yap"], 'e', str(binLoc), str(tempLoc)], "YAP extract (global data)")
 
     # create navigator
-    vaultLoc = os.path.join(tempLoc, 'AttribSysVault')
+    try:
+        vaultLoc = resolve_case_insensitive(Path(tempLoc) / 'AttribSysVault')
+    except FileNotFoundError:
+        vaultLoc = Path(tempLoc) / 'AttribSysVault'
     vault_file = get_first_file(vaultLoc)
     if not vault_file:
         raise RuntimeError("YAP extract completed, but no AttribSysVault file was found.")
@@ -523,21 +530,23 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
     if set_progress: set_progress(35, "Packing bin...")
 
     # first turn the bin into bin.old if one doesn't exist already
-    backupLoc = binLoc + '.old'
+    backupLoc = resolve_case_insensitive(Path(str(binLoc) + '.old'), allow_missing_leaf=True)
     if not os.path.exists(backupLoc):
         shutil.move(binLoc, backupLoc)
 
     # create at the location of the bin
-    run_external([settings["yap"], 'c', str(tempLoc), binLoc], "YAP pack (global data)")
+    run_external([settings["yap"], 'c', str(tempLoc), str(binLoc)], "YAP pack (global data)")
 
     if set_progress: set_progress(40, "Unpacking stream headers...")
 
     # now that the song strings are written, let's convert the songs and update stream headers
     # start by unpacking streamheaders
-    headersLoc = os.path.join(settings["game"], "SOUND", "STREAMS", "STREAMHEADERS.BUNDLE")
+    headersLoc = resolve_case_insensitive(
+        os.path.join(settings["game"], "SOUND", "STREAMS", "STREAMHEADERS.BUNDLE")
+    )
     tempLoc = Platform.work_dir() / "streamheaders"
     shutil.rmtree(tempLoc, ignore_errors=True)
-    run_external([settings["yap"], 'e', headersLoc, str(tempLoc)], "YAP extract (stream headers)")
+    run_external([settings["yap"], 'e', str(headersLoc), str(tempLoc)], "YAP extract (stream headers)")
 
     steps = len(to_convert) or 1
     step = (50 / steps)
@@ -571,7 +580,9 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
         if set_progress: set_progress(int((step * count) + 45), f"Updating \"{st[s[2]]['strings']['title']}\"...")
         # get the .snr file, then write those contents at 0x10 of the corresponding data file
         snr_path = Platform.work_dir() / (s[1] + ".SNR")
-        dat_path = os.path.join(tempLoc, "GenericRwacWaveContent", data[s[2]]["id"].upper() + ".dat")
+        dat_path = resolve_case_insensitive(
+            Path(tempLoc) / "GenericRwacWaveContent" / (data[s[2]]["id"].upper() + ".dat")
+        )
         # get snr data
         with open(snr_path, 'rb') as f:
             snr_data = f.read()
@@ -583,8 +594,10 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
         
         # write original .sns to .old
         temp_sns_path = Platform.work_dir() / (s[1] + ".sns")
-        sns_path = os.path.join(settings["game"], "SOUND", "STREAMS", s[1].upper() + ".SNS")
-        backupSns = sns_path + ".old"
+        sns_path = resolve_case_insensitive(
+            os.path.join(settings["game"], "SOUND", "STREAMS", s[1].upper() + ".SNS")
+        )
+        backupSns = resolve_case_insensitive(Path(str(sns_path) + ".old"), allow_missing_leaf=True)
         if not os.path.exists(backupSns):
             shutil.move(sns_path, backupSns)
         # now slap the file into STREAMS
@@ -595,10 +608,10 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
     # repack streamheaders
     if set_progress: set_progress(95, "Packing stream headers...")
 
-    backupHeaders = headersLoc + ".old"
+    backupHeaders = resolve_case_insensitive(Path(str(headersLoc) + ".old"), allow_missing_leaf=True)
     if not os.path.exists(backupHeaders):
         shutil.move(headersLoc, backupHeaders)
-    run_external([settings["yap"], 'c', str(tempLoc), headersLoc], "YAP pack (stream headers)")
+    run_external([settings["yap"], 'c', str(tempLoc), str(headersLoc)], "YAP pack (stream headers)")
 
     # save edits to st too
     with open(soundtrack, 'w', encoding='utf-8') as f:
@@ -615,12 +628,14 @@ def reset_files(settings, set_progress=None):
 
     # search for restore .old files at locations we'd expect them
     if "game" in settings.keys() and os.path.isdir(settings["game"]):
-        binLoc = os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN')
+        binLoc = resolve_case_insensitive(
+            os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN'), allow_missing_leaf=True
+        )
     else:
         if set_progress: set_progress(100, "Failed to find Burnout Paradise installation!")
         return
 
-    backupLoc = binLoc + '.old'
+    backupLoc = resolve_case_insensitive(Path(str(binLoc) + '.old'), allow_missing_leaf=True)
     if os.path.exists(backupLoc):
         print(f"Restoring {binLoc}")
         shutil.move(backupLoc, binLoc)
@@ -628,8 +643,10 @@ def reset_files(settings, set_progress=None):
 
     if set_progress: set_progress(10, "Restoring stream headers...")
 
-    headersLoc = os.path.join(settings["game"], "SOUND", "STREAMS", "STREAMHEADERS.BUNDLE")
-    backupHeaders = headersLoc + ".old"
+    headersLoc = resolve_case_insensitive(
+        os.path.join(settings["game"], "SOUND", "STREAMS", "STREAMHEADERS.BUNDLE"), allow_missing_leaf=True
+    )
+    backupHeaders = resolve_case_insensitive(Path(str(headersLoc) + ".old"), allow_missing_leaf=True)
     if os.path.exists(backupHeaders):
         print(f"Restoring {headersLoc}")
         shutil.move(backupHeaders, headersLoc)
@@ -638,7 +655,9 @@ def reset_files(settings, set_progress=None):
     if set_progress: set_progress(20, "Scanning audio files...")
 
     # look for files
-    snsLoc = os.path.join(settings["game"], "SOUND", "STREAMS")
+    snsLoc = resolve_case_insensitive(
+        os.path.join(settings["game"], "SOUND", "STREAMS"), allow_missing_leaf=True
+    )
     file_queue = []
     for dirpath, _, filenames in os.walk(snsLoc):
         for filename in filenames:

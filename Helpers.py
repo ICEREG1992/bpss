@@ -1,7 +1,11 @@
 import os
 import sys
 import re
+import errno
 import hashlib
+from pathlib import Path
+
+import Platform
 
 MAX_PATH_LENGTH = 240
 MAX_FILENAME_LENGTH = 120
@@ -12,6 +16,58 @@ SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9 _.\-()]+$")
 def resource_path(path):
     base_path = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base_path, path)
+
+
+class AmbiguousPathError(RuntimeError):
+    pass
+
+
+def resolve_case_insensitive(path, *, allow_missing_leaf=False):
+    """Resolve an existing path case-insensitively on case-sensitive systems.
+
+    Exact component matches win.  Otherwise a unique casefold match is used;
+    multiple matches raise AmbiguousPathError.  With allow_missing_leaf=True,
+    a missing final component is returned under its resolved existing parent.
+    """
+    path = Path(os.path.normpath(os.fspath(path)))
+    if Platform.is_windows():
+        return path
+    if path.exists():
+        return path
+    if not path.parts:
+        return path
+
+    if path.is_absolute():
+        current = Path(path.anchor)
+        parts = path.parts[1:]
+    else:
+        current = Path(".")
+        parts = path.parts
+
+    for index, part in enumerate(parts):
+        is_last = index == len(parts) - 1
+        candidate = current / part
+        if candidate.exists() or candidate.is_symlink():
+            current = candidate
+            continue
+        parent = current if str(current) else Path(".")
+        try:
+            entries = list(parent.iterdir())
+        except FileNotFoundError:
+            if allow_missing_leaf and is_last:
+                return candidate
+            raise FileNotFoundError(errno.ENOENT, f"Path not found: {candidate}", str(candidate)) from None
+        matches = [entry for entry in entries if entry.name.casefold() == part.casefold()]
+        if len(matches) == 1:
+            current = matches[0]
+            continue
+        if len(matches) > 1:
+            names = ", ".join(str(m) for m in matches)
+            raise AmbiguousPathError(f"Ambiguous case-insensitive path {candidate}: matches {names}")
+        if allow_missing_leaf and is_last:
+            return candidate
+        raise FileNotFoundError(errno.ENOENT, f"Path not found: {candidate}", str(candidate))
+    return current
 
 def validate_path_rules(path, label, extensions=None, enforce_filename_rules=False):
     cleaned = (path or "").strip()
