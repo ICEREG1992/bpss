@@ -281,6 +281,54 @@ class ProcessingSubprocessTests(unittest.TestCase):
         with self.assertRaisesRegex(OSError, "boom"):
             Processing._raise_partial(OSError("boom"), [])
 
+    def test_pointer_cache_fingerprint_detects_game_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            game = base / "game"
+            sound = game / "SOUND"
+            sound.mkdir(parents=True)
+            bin_path = sound / "BURNOUTGLOBALDATA.BIN"
+            bin_path.write_bytes(b"version-1")
+            pointers_file = base / "cache.json"
+            pointers_file.write_text("{}", encoding="utf-8")
+            settings = {"game": str(game)}
+            self.assertTrue(Processing.write_pointer_meta(settings, pointers_file))
+            self.assertTrue(Processing.pointer_cache_matches_game(settings, pointers_file))
+
+            bin_path.write_bytes(b"version-2-longer")
+            self.assertFalse(Processing.pointer_cache_matches_game(settings, pointers_file))
+            Processing.write_pointer_meta(settings, pointers_file)
+            self.assertTrue(Processing.pointer_cache_matches_game(settings, pointers_file))
+
+            Processing.pointer_meta_path(pointers_file).unlink()
+            self.assertFalse(Processing.pointer_cache_matches_game(settings, pointers_file))
+
+    def test_update_pointer_cache_strings_after_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            game = base / "game"
+            (game / "SOUND").mkdir(parents=True)
+            (game / "SOUND" / "BURNOUTGLOBALDATA.BIN").write_bytes(b"bin")
+            pointers_file = base / "cache.json"
+            ptrs = {
+                "song1": {
+                    "strings": {"title": "Old", "stream": "Stream", "artist": "Artist", "album": "Album"},
+                    "ptrs": {"title": [100]},
+                    "overrides": {"title": 100},
+                },
+                "missing": {},
+            }
+            st = {
+                "song1": {"strings": {"title": "New", "stream": "Stream", "artist": "Artist", "album": "Album"}},
+                "missing": {"strings": {"title": "", "stream": "", "artist": "", "album": ""}},
+            }
+            Processing.update_pointer_cache_after_apply({"game": str(game)}, str(pointers_file), ptrs, st)
+            saved = json.loads(pointers_file.read_text(encoding="utf-8"))
+            self.assertEqual(saved["song1"]["strings"]["title"], "New")
+            self.assertEqual(saved["song1"]["overrides"], {"title": 100})
+            self.assertEqual(saved["missing"], {})
+            self.assertTrue(Processing.pointer_cache_matches_game({"game": str(game)}, str(pointers_file)))
+
     def test_conversion_workers_bounds_wine_and_honors_overrides(self):
         streams = [f"STREAM{i}" for i in range(10)]
         with mock.patch.object(Processing.Platform, "is_windows", return_value=False), mock.patch.object(

@@ -325,6 +325,71 @@ def resolve_pointer_targets(ptrs, song, field):
 
     return None
 
+def _game_bin_path(settings):
+    return resolve_case_insensitive(os.path.join(settings["game"], "SOUND", "BURNOUTGLOBALDATA.BIN"))
+
+
+def _game_bin_fingerprint(settings):
+    bin_path = _game_bin_path(settings)
+    stat = bin_path.stat()
+    return {
+        "bin_path": str(bin_path),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def pointer_meta_path(pointers_file):
+    path = Path(pointers_file)
+    return path.with_name(path.stem + ".meta.json")
+
+
+def write_pointer_meta(settings, pointers_file):
+    try:
+        Platform.atomic_write_json(pointer_meta_path(pointers_file), _game_bin_fingerprint(settings), indent=2)
+        return True
+    except OSError:
+        return False
+
+
+def pointer_cache_matches_game(settings, pointers_file):
+    if not os.path.isfile(pointers_file):
+        return False
+    try:
+        current = _game_bin_fingerprint(settings)
+    except OSError:
+        return True
+    meta_file = pointer_meta_path(pointers_file)
+    if not os.path.isfile(meta_file):
+        return False
+    try:
+        meta = json.loads(Path(meta_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return (
+        meta.get("bin_path") == current["bin_path"]
+        and meta.get("size") == current["size"]
+        and meta.get("mtime_ns") == current["mtime_ns"]
+    )
+
+
+def update_pointer_cache_after_apply(settings, pointers_file, ptrs, st):
+    updated = False
+    for song, entry in st.items():
+        if not isinstance(entry, dict) or "strings" not in entry:
+            continue
+        ptr_entry = ptrs.get(song)
+        if isinstance(ptr_entry, dict) and ptr_entry:
+            ptr_entry["strings"] = dict(entry["strings"])
+            updated = True
+    if updated:
+        try:
+            Platform.atomic_write_json(pointers_file, ptrs, indent=2)
+        except OSError:
+            pass
+    write_pointer_meta(settings, pointers_file)
+
+
 def get_first_file(path):
     try:
         for entry in os.listdir(path):
@@ -521,6 +586,7 @@ def load_pointers(settings, filename, set_progress=None):
 
     # Save the modified JSON back to file
     Platform.atomic_write_json(filename, out, indent=4, ensure_ascii=False)
+    write_pointer_meta(settings, filename)
 
     navigator.close()
     if set_progress: set_progress(100, "Done!")
@@ -844,6 +910,8 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
         Platform.atomic_write_json(soundtrack, st, indent=4, ensure_ascii=False)
     except Exception as exc:
         _raise_partial(exc, changed_files)
+
+    update_pointer_cache_after_apply(settings, pointers, ptrs, st)
 
     if set_progress: set_progress(100, "Done!")
 

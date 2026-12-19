@@ -23,6 +23,7 @@ from widgets.Progress import ProgressWidget
 from Workers import ExportWorker, ResetWorker, WriteWorker, LoadWorker
 from Helpers import col_to_key, resource_path, validate_path_rules, coerce_bool, resolve_soundtrack_source, normalize_zip_member
 import Platform
+import Processing
 
 BLANK_ROW = {'strings': {'title': '', 'album': '', 'artist': '', 'stream': ''}, 'source': ''}
 
@@ -334,6 +335,13 @@ class SoundtrackViewer(QMainWindow):
         key = str(self.get_ptrs_hash())
         Platform.migrate_legacy_pointer(key)
         filename = Platform.pointer_cache_path(key)
+        if os.path.isfile(filename) and not Processing.pointer_cache_matches_game(self.settings, filename):
+            print("Pointer cache is out of date; regenerating pointers...")
+            for stale_file in (filename, Processing.pointer_meta_path(filename)):
+                try:
+                    os.remove(stale_file)
+                except OSError:
+                    pass
         if os.path.isfile(filename):
             self.fill_table()
         else:
