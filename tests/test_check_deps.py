@@ -80,6 +80,50 @@ Filters:
 """
         self.assertEqual(check_deps.parse_filter_names(sample), {"alimiter", "asoftclip", "loudnorm"})
 
+    def test_detect_wine32_support_uses_debian_package_status(self):
+        completed = mock.Mock(returncode=0, stdout="install ok installed\n", stderr="")
+        with mock.patch.object(
+            check_deps.shutil, "which", side_effect=lambda name: "/usr/bin/dpkg-query" if name == "dpkg-query" else None
+        ), mock.patch.object(check_deps, "_run", return_value=completed) as run:
+            ok, detail = check_deps.detect_wine32_support()
+        self.assertTrue(ok)
+        self.assertIn("wine32:i386", detail)
+        self.assertEqual(run.call_args.args[0][1:], ["-W", "-f=${Status}", "wine32:i386"])
+
+    def test_detect_wine32_support_falls_back_to_library_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / "i386-unix"
+            directory.mkdir()
+            with mock.patch.object(check_deps.shutil, "which", return_value=None), mock.patch.object(
+                check_deps, "_32BIT_WINE_DIRS", (str(directory),)
+            ):
+                ok, detail = check_deps.detect_wine32_support()
+            self.assertTrue(ok)
+            self.assertIn(str(directory), detail)
+        with mock.patch.object(check_deps.shutil, "which", return_value=None), mock.patch.object(
+            check_deps, "_32BIT_WINE_DIRS", ()
+        ):
+            ok, _detail = check_deps.detect_wine32_support()
+        self.assertFalse(ok)
+
+    def test_check_sx_exe_marks_32bit_pass_when_wine32_present(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sx = Path(tmp) / "sx.exe"
+            sx.write_bytes(make_pe(0x014C))
+            with mock.patch.object(check_deps, "locate_sx_exe", return_value=sx), mock.patch.object(
+                check_deps, "detect_wine32_support", return_value=(True, "wine32:i386 is installed")
+            ):
+                result, _path, arch = check_deps.check_sx_exe()
+            self.assertEqual(result.status, "PASS")
+            self.assertEqual(arch, "x86")
+            self.assertIn("wine32:i386 is installed", result.detail)
+            with mock.patch.object(check_deps, "locate_sx_exe", return_value=sx), mock.patch.object(
+                check_deps, "detect_wine32_support", return_value=(False, "not detected")
+            ):
+                result, _path, _arch = check_deps.check_sx_exe()
+            self.assertEqual(result.status, "WARN")
+            self.assertIn("wine32", result.hint)
+
 
 if __name__ == "__main__":
     unittest.main()

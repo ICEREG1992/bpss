@@ -424,6 +424,37 @@ def locate_sx_exe() -> Path | None:
     return find_first_existing(candidates)
 
 
+_32BIT_WINE_DIRS = (
+    "/usr/lib/i386-linux-gnu/wine/i386-unix",
+    "/usr/lib/i386-linux-gnu/wine/i386-windows",
+    "/usr/lib32/wine/i386-unix",
+    "/usr/lib32/wine/i386-windows",
+    "/usr/lib/wine/i386-unix",
+)
+
+
+def detect_wine32_support() -> tuple[bool, str]:
+    dpkg = shutil.which("dpkg-query") or shutil.which("dpkg")
+    if dpkg:
+        command = [dpkg, "-W", "-f=${Status}", "wine32:i386"]
+        if dpkg.endswith("dpkg"):
+            command = [dpkg, "-s", "wine32:i386"]
+        proc = _run(command, timeout=10)
+        text = ((proc.stdout if proc else "") or "").lower()
+        if proc and proc.returncode == 0 and "install ok installed" in text:
+            return True, "wine32:i386 is installed"
+    pacman = shutil.which("pacman")
+    if pacman:
+        for package in ("lib32-wine", "wine32"):
+            proc = _run([pacman, "-Q", package], timeout=10)
+            if proc and proc.returncode == 0:
+                return True, f"{package} is installed"
+    for directory in _32BIT_WINE_DIRS:
+        if Path(directory).is_dir():
+            return True, f"32-bit Wine libraries found at {directory}"
+    return False, "32-bit Wine support was not detected"
+
+
 def check_sx_exe() -> tuple[CheckResult, Path | None, str | None]:
     sx_path = locate_sx_exe()
     if not sx_path:
@@ -449,7 +480,18 @@ def check_sx_exe() -> tuple[CheckResult, Path | None, str | None]:
             None,
         )
     if arch == "x86":
-        detail = f"{sx_path} is 32-bit (PE i386); 32-bit Wine support is required"
+        wine32_ok, wine32_detail = detect_wine32_support()
+        if wine32_ok:
+            return (
+                CheckResult(
+                    "sx.exe",
+                    "PASS",
+                    f"{sx_path} is 32-bit (PE i386); {wine32_detail}",
+                ),
+                sx_path,
+                arch,
+            )
+        detail = f"{sx_path} is 32-bit (PE i386); {wine32_detail}"
         hint = _package_hint(
             "wine32:i386 (after: sudo dpkg --add-architecture i386 && sudo apt update)",
             "the 32-bit Wine package (enable the multilib repository if needed)",
@@ -499,13 +541,12 @@ def check_yap() -> CheckResult:
 def check_winetricks() -> CheckResult:
     winetricks = shutil.which("winetricks")
     if winetricks:
-        return CheckResult("winetricks (optional)", "PASS", winetricks, required=False)
+        return CheckResult("winetricks", "PASS", winetricks, required=False)
     return CheckResult(
-        "winetricks (optional)",
-        "WARN",
-        "not installed; needed only if sx.exe reports missing MSVC runtime DLLs",
+        "winetricks",
+        "SKIP",
+        "not installed; only needed if sx.exe reports missing MSVC runtime DLLs",
         required=False,
-        hint=_package_hint("winetricks", "winetricks"),
     )
 
 

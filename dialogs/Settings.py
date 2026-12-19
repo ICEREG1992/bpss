@@ -152,7 +152,7 @@ def format_dependency_summary(payload: dict) -> str:
     if payload.get("error") and not results:
         return f"Dependency check could not run: {payload['error']}"
     failed = [r for r in results if r.get("status") == "FAIL" and r.get("required", True)]
-    warnings = [r for r in results if r.get("status") in ("FAIL", "WARN") and not (r.get("status") == "FAIL" and r.get("required", True))]
+    warnings = [r for r in results if r.get("status") == "WARN" and r.get("required", True)]
     if payload.get("ok") and not warnings:
         return "All required dependencies passed."
     lines = ["All required dependencies passed." if payload.get("ok") else "Required dependencies are missing or failed:"]

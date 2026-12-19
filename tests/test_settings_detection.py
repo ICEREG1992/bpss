@@ -93,9 +93,25 @@ class SettingsDetectionTests(unittest.TestCase):
         self.assertIn("Required dependencies are missing", text)
         self.assertIn("[FAIL] Wine: not found", text)
         self.assertIn("Fix: apt install wine", text)
-        self.assertIn("[WARN] winetricks: optional missing", text)
+        self.assertNotIn("winetricks", text)
         ok_text = Settings.format_dependency_summary({"ok": True, "results": [{"name": "uv", "status": "PASS", "required": True}]})
         self.assertEqual(ok_text, "All required dependencies passed.")
+        warn_text = Settings.format_dependency_summary(
+            {
+                "ok": True,
+                "results": [
+                    {
+                        "name": "sx.exe",
+                        "status": "WARN",
+                        "detail": "32-bit support missing",
+                        "required": True,
+                        "hint": "install wine32",
+                    }
+                ],
+            }
+        )
+        self.assertIn("[WARN] sx.exe: 32-bit support missing", warn_text)
+        self.assertIn("Fix: install wine32", warn_text)
 
     def test_run_dependency_check_parses_json_and_handles_missing_script(self):
         with tempfile.TemporaryDirectory() as tmp:
