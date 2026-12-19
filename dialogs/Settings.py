@@ -2,6 +2,8 @@ import sys
 import json
 import os
 import shutil
+import subprocess
+from pathlib import Path
 from PyQt5.QtCore import QDir
 from PyQt5.QtWidgets import (
     QApplication, QDialog, QLabel, QLineEdit, QPushButton, QCheckBox,
@@ -11,6 +13,92 @@ from PyQt5.QtGui import QIcon
 from PyQt5.QtCore import Qt
 from Helpers import resource_path, coerce_bool
 import Platform
+
+
+def _default_app_dir() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def find_initial_sx_path(base_dir=None, workspace_dir=None):
+    base = Path(base_dir) if base_dir is not None else _default_app_dir()
+    workspace = Path(workspace_dir) if workspace_dir is not None else base.parent
+    candidates = []
+    override = os.environ.get("BPSS_SX_PATH", "")
+    if override:
+        candidates.append(Path(override).expanduser())
+    if Platform.is_windows():
+        candidates.extend([Path.cwd() / "sx.exe", base / "sx.exe"])
+    else:
+        candidates.extend([base / "sx.exe", base / "bin" / "sx.exe", workspace / "sx.exe"])
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def validate_yap_executable(path) -> tuple[bool, str]:
+    if not path:
+        return False, "YAP path is empty."
+    exe = Path(path).expanduser()
+    if not exe.is_file():
+        return False, f"YAP executable was not found: {exe}"
+    if not os.access(exe, os.X_OK):
+        return False, f"YAP path is not executable: {exe}"
+    try:
+        proc = subprocess.run(
+            [str(exe), "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            **Platform.hidden_process_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"Could not run YAP --help for {exe}: {exc}"
+    if proc.returncode != 0:
+        detail = " ".join(((proc.stderr or proc.stdout or "").split()))[-300:]
+        return False, f"YAP --help failed for {exe} (exit code {proc.returncode}). {detail}".strip()
+    return True, ""
+
+
+def find_initial_yap_path(base_dir=None, workspace_dir=None):
+    base = Path(base_dir) if base_dir is not None else _default_app_dir()
+    workspace = Path(workspace_dir) if workspace_dir is not None else base.parent
+    if Platform.is_windows():
+        if (Path.cwd() / "YAP.exe").is_file() and (Path.cwd() / "Qt6Core.dll").is_file():
+            return (Path.cwd() / "YAP.exe").resolve()
+        if (Path.cwd() / "YAP" / "YAP.exe").is_file() and (Path.cwd() / "YAP" / "Qt6Core.dll").is_file():
+            return (Path.cwd() / "YAP" / "YAP.exe").resolve()
+        return None
+    candidates = []
+    override = os.environ.get("BPSS_YAP_PATH", "")
+    if override:
+        candidates.append(Path(override).expanduser())
+    candidates.extend(
+        [
+            base / "bin" / "YAP",
+            base / "YAP",
+            workspace / "YAP" / "build" / "YAP",
+            workspace / "YAP" / "build" / "Release" / "YAP",
+        ]
+    )
+    which_yap = shutil.which("YAP")
+    if which_yap:
+        candidates.append(Path(which_yap))
+    for candidate in candidates:
+        ok, _error = validate_yap_executable(candidate)
+        if ok:
+            return candidate.resolve()
+    return None
+
+
+def normalize_settings_path(value: str) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    return os.path.normpath(os.path.abspath(os.path.expanduser(text)))
+
 
 class SettingsDialog(QDialog):
     def __init__(self, first=False):
@@ -83,12 +171,12 @@ class SettingsDialog(QDialog):
 
         # For first time run, right before we set the layout, see if sx or YAP are in place
         if self.first:
-            if os.path.isfile("./sx.exe"):
-                self.soundx_path.setText(QDir.fromNativeSeparators(os.path.abspath("sx.exe")))
-            if (os.path.isfile("./YAP.exe") and os.path.isfile("./Qt6Core.dll")):
-                self.yap_path.setText(QDir.fromNativeSeparators(os.path.abspath("YAP.exe")))
-            elif (os.path.isdir("./YAP") and os.path.isfile("./YAP/YAP.exe") and os.path.isfile("./YAP/Qt6Core.dll")):
-                self.yap_path.setText(QDir.fromNativeSeparators(os.path.abspath("YAP/YAP.exe")))
+            sx_path = find_initial_sx_path()
+            if sx_path:
+                self.soundx_path.setText(str(sx_path))
+            yap_path = find_initial_yap_path()
+            if yap_path:
+                self.yap_path.setText(str(yap_path))
         self.setLayout(layout)
 
         # Let the layout decide the height
@@ -182,11 +270,14 @@ class SettingsDialog(QDialog):
             QMessageBox.critical(self, "Clear Cache Failed", f"Could not clear SX cache.\n\nReason: {e}")
 
     def save_and_accept(self):
-        # (key, label shown to the user, value, check that the path really exists)
+        # (key, label shown to the user, normalized value, check that the path really exists)
+        game_path = normalize_settings_path(self.game_input.text())
+        audio_path = normalize_settings_path(self.audio_input.text())
+        yap_path = normalize_settings_path(self.yap_input.text())
         paths = [
-            ("game", "Burnout Paradise Installation Path", self.game_input.text().strip(), os.path.isdir),
-            ("audio", "EA SoundXchange Path", self.audio_input.text().strip(), os.path.isfile),
-            ("yap", "YAP Path", self.yap_input.text().strip(), os.path.isfile),
+            ("game", "Burnout Paradise Installation Path", game_path, os.path.isdir),
+            ("audio", "EA SoundXchange Path", audio_path, os.path.isfile),
+            ("yap", "YAP Path", yap_path, os.path.isfile),
         ]
 
         missing = [label for _, label, value, _ in paths if not value]
@@ -207,6 +298,18 @@ class SettingsDialog(QDialog):
             )
             return
 
+        yap_ok, yap_error = validate_yap_executable(yap_path)
+        if not yap_ok:
+            QMessageBox.warning(
+                self,
+                "Invalid YAP Executable",
+                f"The selected YAP path could not be used:\n\n{yap_error}",
+            )
+            return
+
+        self.game_input.setText(game_path)
+        self.audio_input.setText(audio_path)
+        self.yap_input.setText(yap_path)
         for key, _, value, _ in paths:
             self.settings[key] = value
         self.settings["warn"] = self.warn_disambiguation_checkbox.isChecked()
