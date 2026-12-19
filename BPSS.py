@@ -1388,7 +1388,6 @@ class SoundtrackViewer(QMainWindow):
         print("Disambiguating all cells")
         dialog = DisambiguateAllDialog(
             self.get_ptrs_hash(),
-            self.synced_cells,
             self.table,
             self.defaults,
             parent=self
