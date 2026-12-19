@@ -1,7 +1,9 @@
+import json
 import os
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -176,6 +178,51 @@ class ProcessingSubprocessTests(unittest.TestCase):
                     )
                 self.assertFalse(stale_snr.exists())
                 self.assertFalse(stale_sns.exists())
+
+    def test_export_files_resolves_relative_zip_source_against_data_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            data = base / "data"
+            source = data / "soundtracks" / "MyMix" / "song.wav"
+            source.parent.mkdir(parents=True)
+            source.write_bytes(b"audio-bytes")
+            soundtrack = base / "MyMix.soundtrack"
+            soundtrack.write_text(
+                json.dumps(
+                    {
+                        "song1": {
+                            "strings": {"title": "Song"},
+                            "source": r"soundtracks\MyMix\song.wav",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            export_path = base / "export.zip"
+            with mock.patch.dict(os.environ, {"BPSS_DATA_DIR": str(data)}, clear=False):
+                Processing.export_files({}, str(soundtrack), str(export_path))
+            with zipfile.ZipFile(export_path) as archive:
+                self.assertIn("song.wav", archive.namelist())
+                self.assertEqual(archive.read("song.wav"), b"audio-bytes")
+
+    def test_export_files_rejects_windows_absolute_source_on_linux(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            soundtrack = base / "mix.soundtrack"
+            soundtrack.write_text(
+                json.dumps(
+                    {
+                        "song1": {
+                            "strings": {"title": "Song"},
+                            "source": r"C:\Music\song.wav",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.object(Processing.Platform, "is_windows", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "Windows absolute-path"):
+                    Processing.export_files({}, str(soundtrack), str(base / "export.zip"))
 
 
 if __name__ == "__main__":

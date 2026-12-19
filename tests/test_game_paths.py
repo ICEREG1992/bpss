@@ -1,3 +1,4 @@
+import os
 import sys
 import tempfile
 import unittest
@@ -58,6 +59,28 @@ class CaseInsensitivePathTests(unittest.TestCase):
         path = Path("C:/Windows/does-not-exist")
         with mock.patch.object(Helpers.Platform, "is_windows", return_value=True):
             self.assertEqual(Helpers.resolve_case_insensitive(path), path)
+
+    def test_resolve_soundtrack_source_joins_relative_zip_path_to_data_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp) / "data"
+            with mock.patch.dict(os.environ, {"BPSS_DATA_DIR": str(data)}, clear=False), mock.patch.object(
+                Helpers.Platform, "is_windows", return_value=False
+            ):
+                resolved = Helpers.resolve_soundtrack_source("soundtracks\\MyMix\\song.wav")
+            self.assertEqual(resolved, data / "soundtracks" / "MyMix" / "song.wav")
+
+    def test_resolve_soundtrack_source_keeps_posix_absolute_but_rejects_windows_absolute(self):
+        with mock.patch.object(Helpers.Platform, "is_windows", return_value=False):
+            self.assertEqual(Helpers.resolve_soundtrack_source("/music/song.wav"), Path("/music/song.wav"))
+            with self.assertRaisesRegex(ValueError, "Windows absolute-path"):
+                Helpers.resolve_soundtrack_source(r"C:\Music\song.wav")
+
+    def test_normalize_zip_member_rejects_traversal_and_absolute_paths(self):
+        self.assertEqual(Helpers.normalize_zip_member("./soundtracks/demo/song.wav"), "soundtracks/demo/song.wav")
+        self.assertEqual(Helpers.normalize_zip_member("soundtracks\\demo\\song.wav"), "soundtracks/demo/song.wav")
+        for unsafe in ("../evil.txt", "/etc/passwd", r"C:\evil.txt", r"\\\\server\share\evil.txt"):
+            with self.assertRaises(ValueError):
+                Helpers.normalize_zip_member(unsafe)
 
 
 if __name__ == "__main__":

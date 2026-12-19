@@ -13,7 +13,7 @@ from pathlib import Path
 import mutagen
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from HexNavigator import HexNavigator
-from Helpers import resource_path, require_path_rules, hash_file, resolve_case_insensitive
+from Helpers import resource_path, require_path_rules, hash_file, resolve_case_insensitive, resolve_soundtrack_source
 from PyQt5.QtCore import QThread
 import Platform
 
@@ -504,10 +504,13 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
                         navigator.write_bytes((loc - offset).to_bytes(4, 'little'))
                         written_pointers.append(x)
         # add to conversion queue
-        if st[s].get("zip", None):
-            to_convert.append([st[s]["zip"], st[s]["strings"]["stream"].upper(), s])
-        elif st[s]["source"]:
-            to_convert.append([st[s]["source"], st[s]["strings"]["stream"].upper(), s])
+        raw_source = st[s].get("zip") or st[s]["source"]
+        if raw_source:
+            try:
+                resolved_source = resolve_soundtrack_source(raw_source)
+            except ValueError as exc:
+                raise RuntimeError(f"Song \"{st[s]['strings']['title']}\": {exc}") from None
+            to_convert.append([str(resolved_source), st[s]["strings"]["stream"].upper(), s])
         count += 1
 
     if unresolved_pointer_fields:
@@ -852,9 +855,13 @@ def export_files(settings, filename, export_path, set_progress=None):
         count = 0
         for s in st.keys():
             if set_progress: set_progress(int((step * count) + 10), f"Exporting \"{st[s]['strings']['title']}\"...")
-            if st[s]["source"]:
-                source_path = st[s]["source"]
-                z.write(source_path, os.path.basename(source_path))
+            raw_source = st[s].get("zip") or st[s].get("source")
+            if raw_source:
+                try:
+                    source_path = resolve_soundtrack_source(raw_source)
+                except ValueError as exc:
+                    raise RuntimeError(f"Song \"{st[s]['strings']['title']}\": {exc}") from None
+                z.write(str(source_path), os.path.basename(str(source_path)))
             count += 1
 
         if set_progress: set_progress(100, "Done!")

@@ -21,7 +21,7 @@ from widgets.FileBrowseCell import FileBrowseCellWidget
 from widgets.Progress import ProgressWidget
 
 from Workers import ExportWorker, ResetWorker, WriteWorker, LoadWorker
-from Helpers import col_to_key, resource_path, validate_path_rules, coerce_bool
+from Helpers import col_to_key, resource_path, validate_path_rules, coerce_bool, resolve_soundtrack_source, normalize_zip_member
 import Platform
 
 BLANK_ROW = {'strings': {'title': '', 'album': '', 'artist': '', 'stream': ''}, 'source': ''}
@@ -643,7 +643,12 @@ class SoundtrackViewer(QMainWindow):
                     self.set_table_row(row_index, entry)
                     # Hack to handle zip source paths
                     if "zip" in entry.keys():
-                        self.table.cellWidget(row_index, 5).setText(entry.get("zip", ""))
+                        zip_ref = entry.get("zip", "")
+                        try:
+                            zip_ref = str(resolve_soundtrack_source(zip_ref))
+                        except ValueError:
+                            zip_ref = zip_ref.replace("\\", "/")
+                        self.table.cellWidget(row_index, 5).setText(zip_ref)
             
         except FileNotFoundError:
             QMessageBox.critical(self, "Critical Error", f"Load Error: Pointers file \"{self.file}\" not found.")
@@ -679,7 +684,10 @@ class SoundtrackViewer(QMainWindow):
             if export:
                 # convert source to relative path at "zip" if exporting
                 if source_path:
-                    row_data["zip"] = os.path.join("soundtracks", os.path.splitext(os.path.basename(output_path))[0], os.path.basename(source_path))
+                    row_data["zip"] = (
+                        f"soundtracks/{os.path.splitext(os.path.basename(output_path))[0]}/"
+                        f"{os.path.basename(source_path)}"
+                    )
             
             if save:
                 out[list(self.defaults.keys())[r]] = row_data
@@ -925,11 +933,18 @@ class SoundtrackViewer(QMainWindow):
 
             try:
                 with zipfile.ZipFile(file_path, "r") as z:
-                    zip_entries = [
-                        name.replace("\\", "/").lstrip("./")
-                        for name in z.namelist()
-                        if not name.endswith("/")
-                    ]
+                    raw_members = [name for name in z.namelist() if not name.endswith("/")]
+                    zip_entries = []
+                    for member in raw_members:
+                        try:
+                            zip_entries.append(normalize_zip_member(member))
+                        except ValueError as exc:
+                            QMessageBox.critical(
+                                self,
+                                "Unsafe Zip Archive",
+                                f"Error: \"{os.path.basename(file_path)}\" contains an unsafe member.\n\n{exc}",
+                            )
+                            return
                     candidates = [
                         name for name in zip_entries
                         if "/" not in name and name.lower().endswith(".soundtrack")
@@ -1161,7 +1176,16 @@ class SoundtrackViewer(QMainWindow):
 
     def validate_file(self, source, r):
         title = self.get_item_or_cellwidget(r, 1).text()
-        source = self.validate_path(source, f"Source file for {title}", extensions=(".wav", ".mp3", ".aiff"))
+        try:
+            resolved_source = resolve_soundtrack_source(source)
+        except ValueError as exc:
+            QMessageBox.warning(
+                self,
+                "Invalid Source Path",
+                f"Source file for {title} cannot be used on this system.\n\n{exc}",
+            )
+            return False
+        source = self.validate_path(str(resolved_source), f"Source file for {title}", extensions=(".wav", ".mp3", ".aiff"))
         if not source:
             return False
 

@@ -22,6 +22,47 @@ class AmbiguousPathError(RuntimeError):
     pass
 
 
+_WINDOWS_ABSOLUTE_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+
+
+def resolve_soundtrack_source(raw):
+    """Resolve a soundtrack source path for the current platform.
+
+    Backslashes from Windows-created soundtrack files are normalized.  Relative
+    paths (such as zip source paths like ``soundtracks/<name>/<file>``) are
+    resolved against the BPSS data directory instead of the process cwd.
+    Windows absolute paths are rejected on non-Windows systems.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return Path("")
+    if not Platform.is_windows() and _WINDOWS_ABSOLUTE_RE.match(raw):
+        raise ValueError(
+            f"Source path \"{raw}\" uses Windows absolute-path syntax and cannot be opened on this system. "
+            "Update the row's source file to a local audio file."
+        )
+    normalized = raw.replace("\\", "/")
+    path = Path(normalized)
+    if path.is_absolute():
+        return path
+    if re.match(r"^[A-Za-z]:", normalized):
+        return path
+    return Platform.data_dir() / path
+
+
+def normalize_zip_member(name):
+    """Validate and normalize a zip member name against path traversal."""
+    normalized = (name or "").replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    if not normalized or normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise ValueError(f"Unsafe zip member path: {name!r}")
+    parts = normalized.split("/")
+    if any(part == ".." for part in parts):
+        raise ValueError(f"Unsafe zip member path (path traversal): {name!r}")
+    return normalized
+
+
 def resolve_case_insensitive(path, *, allow_missing_leaf=False):
     """Resolve an existing path case-insensitively on case-sensitive systems.
 
