@@ -12,10 +12,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from HexNavigator import HexNavigator
 from Helpers import resource_path, require_path_rules, hash_file
 from PyQt5.QtCore import QThread
+import Platform
 
-SX_CACHE_DIR = os.path.join("temp", "sx_cache")
 FFMPEG_EXE = resource_path("ffmpeg.exe")
-
 TARGET_LUFS_CLASSICAL = -6
 TARGET_LUFS = -4.5
 
@@ -144,9 +143,9 @@ def load_pointers(settings, filename, set_progress=None):
     # Extract data vault
     if "game" in settings.keys() and os.path.isdir(settings["game"]):
         binLoc = os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN')
-        tempLoc = os.path.join('temp', 'globaldata')
+        tempLoc = Platform.work_dir() / 'globaldata'
         shutil.rmtree(tempLoc, ignore_errors=True)
-        run_external([settings["yap"], 'e', binLoc, tempLoc], "YAP extract (global data)")
+        run_external([settings["yap"], 'e', binLoc, str(tempLoc)], "YAP extract (global data)")
     else:
         print("Failing out")
         if set_progress: set_progress(100, "Failed to find Burnout Paradise installation!")
@@ -313,8 +312,7 @@ def load_pointers(settings, filename, set_progress=None):
     if set_progress: set_progress(90, "Writing pointer data...")
 
     # Save the modified JSON back to file
-    with open(filename, 'w', encoding='utf-8') as f:
-        json.dump(out, f, indent=4, ensure_ascii=False)
+    Platform.atomic_write_json(filename, out, indent=4, ensure_ascii=False)
 
     navigator.close()
     if set_progress: set_progress(100, "Done!")
@@ -342,11 +340,11 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
 
     # get some paths
     binLoc = os.path.join(settings["game"], 'SOUND', 'BURNOUTGLOBALDATA.BIN')
-    tempLoc = os.path.join('temp', 'globaldata')
+    tempLoc = Platform.work_dir() / 'globaldata'
 
     # get fresh strings vault
     shutil.rmtree(tempLoc, ignore_errors=True)
-    run_external([settings["yap"], 'e', binLoc, tempLoc], "YAP extract (global data)")
+    run_external([settings["yap"], 'e', binLoc, str(tempLoc)], "YAP extract (global data)")
 
     # create navigator
     vaultLoc = os.path.join(tempLoc, 'AttribSysVault')
@@ -426,16 +424,16 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
         shutil.move(binLoc, backupLoc)
 
     # create at the location of the bin
-    run_external([settings["yap"], 'c', tempLoc, binLoc], "YAP pack (global data)")
+    run_external([settings["yap"], 'c', str(tempLoc), binLoc], "YAP pack (global data)")
 
     if set_progress: set_progress(40, "Unpacking stream headers...")
 
     # now that the song strings are written, let's convert the songs and update stream headers
     # start by unpacking streamheaders
     headersLoc = os.path.join(settings["game"], "SOUND", "STREAMS", "STREAMHEADERS.BUNDLE")
-    tempLoc = os.path.join("temp", "streamheaders")
+    tempLoc = Platform.work_dir() / "streamheaders"
     shutil.rmtree(tempLoc, ignore_errors=True)
-    run_external([settings["yap"], 'e', headersLoc, tempLoc], "YAP extract (stream headers)")
+    run_external([settings["yap"], 'e', headersLoc, str(tempLoc)], "YAP extract (stream headers)")
 
     steps = len(to_convert) or 1
     step = (50 / steps)
@@ -468,7 +466,7 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
             return
         if set_progress: set_progress(int((step * count) + 45), f"Updating \"{st[s[2]]['strings']['title']}\"...")
         # get the .snr file, then write those contents at 0x10 of the corresponding data file
-        snr_path = os.path.join("temp", s[1] + ".SNR")
+        snr_path = Platform.work_dir() / (s[1] + ".SNR")
         dat_path = os.path.join(tempLoc, "GenericRwacWaveContent", data[s[2]]["id"].upper() + ".dat")
         # get snr data
         with open(snr_path, 'rb') as f:
@@ -480,7 +478,7 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
         dat_navigator.close()
         
         # write original .sns to .old
-        temp_sns_path = os.path.join("temp", s[1] + ".sns")
+        temp_sns_path = Platform.work_dir() / (s[1] + ".sns")
         sns_path = os.path.join(settings["game"], "SOUND", "STREAMS", s[1].upper() + ".SNS")
         backupSns = sns_path + ".old"
         if not os.path.exists(backupSns):
@@ -496,7 +494,7 @@ def write_pointers(settings, soundtrack, pointers, set_progress=None):
     backupHeaders = headersLoc + ".old"
     if not os.path.exists(backupHeaders):
         shutil.move(headersLoc, backupHeaders)
-    run_external([settings["yap"], 'c', tempLoc, headersLoc], "YAP pack (stream headers)")
+    run_external([settings["yap"], 'c', str(tempLoc), headersLoc], "YAP pack (stream headers)")
 
     # save edits to st too
     with open(soundtrack, 'w', encoding='utf-8') as f:
@@ -565,14 +563,16 @@ def reset_files(settings, set_progress=None):
 
 def convertSong(file, stream, settings, song, default=None):
     source_path = require_path_rules(os.path.abspath(file), "Source file")
-    temp_path = os.path.abspath(os.path.join("temp", stream))
+    work_dir = Platform.work_dir()
+    temp_path = os.path.abspath(str(work_dir / stream))
     sx_path = os.path.abspath(settings["audio"])
     temp_snr = temp_path + ".snr"
     temp_sns = temp_path + ".sns"
     temp_pre = temp_path + "_pre.wav"
+    sx_cache_dir = Platform.sx_cache_dir()
 
     os.makedirs(os.path.dirname(temp_path), exist_ok=True)
-    os.makedirs(SX_CACHE_DIR, exist_ok=True)
+    os.makedirs(sx_cache_dir, exist_ok=True)
 
     # figure out whether we should match this slot's stock sample rate / loudness
     default = default or {}
@@ -584,8 +584,8 @@ def convertSong(file, stream, settings, song, default=None):
     source_hash = hash_file(source_path)
     if needs_prep:
         source_hash = hashlib.sha256(f"{source_hash}|{target_samplerate}|{target_lufs}".encode()).hexdigest()
-    cached_snr = os.path.join(SX_CACHE_DIR, source_hash + ".snr")
-    cached_sns = os.path.join(SX_CACHE_DIR, source_hash + ".sns")
+    cached_snr = os.path.join(sx_cache_dir, source_hash + ".snr")
+    cached_sns = os.path.join(sx_cache_dir, source_hash + ".sns")
 
     if os.path.exists(cached_snr) and os.path.exists(cached_sns):
         shutil.copy2(cached_snr, temp_snr)

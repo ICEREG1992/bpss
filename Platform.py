@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+
+
+APP_DIR = Path(__file__).resolve().parent
 
 
 def is_windows() -> bool:
@@ -113,3 +117,92 @@ def hidden_process_kwargs() -> dict[str, Any]:
     if not is_windows():
         return {}
     return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
+
+
+def _legacy_candidates(name: str) -> list[Path]:
+    candidates: list[Path] = []
+    for base in (Path.cwd(), APP_DIR):
+        candidate = base / name
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            resolved = candidate
+        if all(resolved != existing for existing in candidates):
+            candidates.append(resolved)
+    return candidates
+
+
+def _copy_missing_file(src: Path, dst: Path) -> bool:
+    if not src.is_file() or dst.exists():
+        return False
+    ensure_dir(dst.parent)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        shutil.copy2(src, tmp_path)
+        os.replace(tmp_path, dst)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def migrate_legacy_settings() -> bool:
+    if is_windows():
+        return False
+    target = settings_path()
+    if target.exists():
+        return False
+    for source in _legacy_candidates("settings.json"):
+        if source == target:
+            continue
+        if _copy_missing_file(source, target):
+            return True
+    return False
+
+
+def migrate_legacy_pointer(key: str) -> bool:
+    if is_windows():
+        return False
+    target = pointer_cache_path(key)
+    if target.exists():
+        return False
+    name = f"{key}.json"
+    for source in _legacy_candidates(name):
+        if source == target:
+            continue
+        if _copy_missing_file(source, target):
+            return True
+    return False
+
+
+def migrate_legacy_soundtracks() -> int:
+    if is_windows():
+        return 0
+    target = soundtracks_dir()
+    copied = 0
+    for source_root in _legacy_candidates("soundtracks"):
+        if not source_root.is_dir():
+            continue
+        try:
+            if source_root.resolve() == target.resolve():
+                continue
+        except OSError:
+            pass
+        for dirpath, _dirnames, filenames in os.walk(source_root):
+            dir_path = Path(dirpath)
+            rel_dir = dir_path.relative_to(source_root)
+            for filename in filenames:
+                src = dir_path / filename
+                dst = target / rel_dir / filename
+                if _copy_missing_file(src, dst):
+                    copied += 1
+    return copied
+
+
+def migrate_legacy_state() -> tuple[bool, int]:
+    return migrate_legacy_settings(), migrate_legacy_soundtracks()

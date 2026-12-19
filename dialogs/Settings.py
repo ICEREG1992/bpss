@@ -10,8 +10,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import QIcon
 from PyQt5.QtCore import Qt
 from Helpers import resource_path, coerce_bool
-
-SETTINGS_FILE = "settings.json"
+import Platform
 
 class SettingsDialog(QDialog):
     def __init__(self, first=False):
@@ -148,8 +147,10 @@ class SettingsDialog(QDialog):
         return line_edit
 
     def load_settings(self):
-        if os.path.exists(SETTINGS_FILE):
-            with open(SETTINGS_FILE, "r") as f:
+        Platform.migrate_legacy_settings()
+        settings_file = Platform.settings_path()
+        if os.path.exists(settings_file):
+            with open(settings_file, "r", encoding="utf-8") as f:
                 settings = json.load(f)
                 settings["warn"] = coerce_bool(settings.get("warn", True), default=True)
                 settings["mod"] = coerce_bool(settings.get("mod", False), default=False)
@@ -160,7 +161,7 @@ class SettingsDialog(QDialog):
         return {}
 
     def clear_sx_cache(self):
-        cache_dir = os.path.join("temp", "sx_cache")
+        cache_dir = Platform.sx_cache_dir()
         result = QMessageBox.question(
             self,
             "Clear SX Cache",
@@ -216,7 +217,6 @@ class SettingsDialog(QDialog):
         self.settings.setdefault("prev", "")
         self.settings.setdefault("actions", False)
 
-        with open(SETTINGS_FILE, "w") as f:
-            json.dump(self.settings, f, indent=4)
+        Platform.atomic_write_json(Platform.settings_path(), self.settings, indent=4)
 
         self.accept()

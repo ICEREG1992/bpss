@@ -71,6 +71,43 @@ class PlatformTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"BPSS_WINEPREFIX": str(prefix)}, clear=False):
                 self.assertEqual(Platform.wine_prefix_dir(), prefix)
 
+    def test_migrate_legacy_state_copies_without_overwriting(self):
+        old_cwd = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                cwd = base / "cwd"
+                app = base / "app"
+                cfg = base / "cfg"
+                data = base / "data"
+                cwd.mkdir()
+                app.mkdir()
+                (cwd / "settings.json").write_text('{"game": "/old"}', encoding="utf-8")
+                (cwd / "abcd1234.json").write_text('{"ptrs": {}}', encoding="utf-8")
+                (cwd / "soundtracks" / "song").mkdir(parents=True)
+                (cwd / "soundtracks" / "song" / "a.soundtrack").write_text("{}", encoding="utf-8")
+                os.chdir(cwd)
+                env = {
+                    "BPSS_CONFIG_DIR": str(cfg),
+                    "BPSS_DATA_DIR": str(data),
+                    "BPSS_CACHE_DIR": str(base / "cache"),
+                }
+                with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(Platform, "is_windows", return_value=False), mock.patch.object(Platform, "APP_DIR", app):
+                    self.assertTrue(Platform.migrate_legacy_settings())
+                    self.assertEqual((cfg / "settings.json").read_text(encoding="utf-8"), '{"game": "/old"}')
+                    self.assertTrue(Platform.migrate_legacy_pointer("abcd1234"))
+                    self.assertEqual((data / "abcd1234.json").read_text(encoding="utf-8"), '{"ptrs": {}}')
+                    self.assertEqual(Platform.migrate_legacy_soundtracks(), 1)
+                    self.assertEqual((data / "soundtracks" / "song" / "a.soundtrack").read_text(encoding="utf-8"), "{}")
+
+                    # Existing destination files must not be overwritten.
+                    (cwd / "settings.json").write_text('{"game": "/new"}', encoding="utf-8")
+                    (cfg / "settings.json").write_text('{"game": "/current"}', encoding="utf-8")
+                    self.assertFalse(Platform.migrate_legacy_settings())
+                    self.assertEqual((cfg / "settings.json").read_text(encoding="utf-8"), '{"game": "/current"}')
+        finally:
+            os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()
