@@ -1,0 +1,20 @@
+[project]
+name = "bpss"
+version = "0.6.0"
+description = "Burnout Paradise Song Switcher"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "PyQt5==5.15.11",
+    "mutagen==1.47.0",
+]
+
+[dependency-groups]
+build = [
+    "pyinstaller==6.14.0",
+    "pyinstaller-hooks-contrib==2025.4",
+    "setuptools<81",
+    "pywin32-ctypes==0.2.3; sys_platform == 'win32'",
+]
+
+[tool.uv]
+package = false

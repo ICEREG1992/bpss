@@ -1,5 +1,6 @@
 __pycache__
 bpss_venv
+.venv
 temp
 build
 dist

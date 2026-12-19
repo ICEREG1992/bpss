@@ -19,9 +19,21 @@ Cells with matching background colors are **synced**, which means they use the s
 
 ## How to build
 
-Download a Win64 FFMPEG binary from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) and put it next to BPSS.py. Then, install module requirements with Pip and build the executable with pyinstaller:
+Install [uv](https://docs.astral.sh/uv/) and sync the pinned Python 3.12 environment:
 
 ```bash
-pip install -r requirements.txt
-pyinstaller BPSS.spec
+uv sync --frozen
 ```
+
+On Linux, run BPSS from the virtual environment with `.venv/bin/python BPSS.py`.
+
+### Windows executable
+
+On Windows, install the build dependency group and build with PyInstaller. Download a Win64 FFMPEG binary from [FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds) and put `ffmpeg.exe` next to `BPSS.py` first:
+
+```bash
+uv sync --frozen --group build
+uv run --frozen --no-sync --group build pyinstaller BPSS.spec
+```
+
+To add or update Python dependencies, edit `pyproject.toml` and run `uv lock`, then commit the updated `uv.lock`.
