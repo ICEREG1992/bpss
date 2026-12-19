@@ -25,7 +25,7 @@ Install [uv](https://docs.astral.sh/uv/) and sync the pinned Python 3.12 environ
 uv sync --frozen
 ```
 
-On Linux, run BPSS from the virtual environment with `.venv/bin/python BPSS.py`.
+On Linux, run `./scripts/setup-linux.sh` once to set up the environment, then launch with `./run.sh`.
 
 ### Windows executable
 
