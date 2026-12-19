@@ -357,7 +357,7 @@ class SettingsDialog(QDialog):
                 QMessageBox.warning(self, "sx Conversion Test", message)
 
     def closeEvent(self, event):
-        if _is_thread_running(self._setup_thread):
+        if _is_thread_running(getattr(self, "_setup_thread", None)):
             self.setup_status_label.setText("A setup check is still running; please wait for it to finish.")
             event.ignore()
             return
